@@ -114,9 +114,20 @@ export class ApprovalQueue {
     }
   }
 
+  private clearTimer(id: string): void {
+    const timer = this.timers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      this.timers.delete(id);
+    }
+  }
+
   private expire(id: string): void {
     const req = this.requests.get(id);
     if (!req || req.status !== 'pending') return;
+    // An approval that is already being applied can no longer time out: the
+    // timeout only covers waiting for a decision, not the apply itself.
+    if (this.deciding.has(id)) return;
     req.status = 'expired';
     req.decidedAt = Date.now();
     req.note = 'approval timed out';
@@ -160,6 +171,9 @@ export class ApprovalQueue {
     }
 
     this.deciding.add(id);
+    // Stop the wait timer: applying a command can take seconds, and an approved
+    // request must not be turned into `expired` while it is being carried out.
+    this.clearTimer(id);
     let outcome: ApplyOutcome;
     try {
       outcome = await this.applyFn(req);

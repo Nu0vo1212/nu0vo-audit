@@ -182,6 +182,35 @@ test('run_command request is executed only after approval, with original command
   }
 });
 
+test('an approved command that takes longer than the timeout is still approved', async () => {
+  const root = makeTempProject({ 'hello.txt': 'hi\n' });
+  try {
+    // 50ms timeout: the timer would fire while pwsh is still running
+    const { queue, logger } = makeQueue(root, 50);
+    const { request, decision } = await queue.submit({
+      kind: 'run_command',
+      agentId: 'a1',
+      role: 'fixer',
+      payload: {
+        kind: 'run_command',
+        cwd: '.',
+        command: 'Start-Sleep -Milliseconds 300; Write-Output slow-ok',
+        timeoutMs: 15000,
+        shell: 'pwsh',
+      },
+    });
+    const res = await queue.approve(request.id, request.contentHash, 'main');
+    assert.equal(res.ok, true);
+    const d = await decision;
+    assert.equal(d.status, 'approved');
+    assert.match(d.applied?.stdout ?? '', /slow-ok/);
+    assert.equal(queue.get(request.id)?.status, 'applied');
+    assert.ok(!logger.readAll().some((e) => e.type === 'approval_expired'), 'no expiry while applying');
+  } finally {
+    cleanup(root);
+  }
+});
+
 test('approval and result events are written to the log', async () => {
   const root = makeTempProject({ 'app.ts': 'eval(x)\n' });
   try {

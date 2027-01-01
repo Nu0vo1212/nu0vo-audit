@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/version-0.1.0-blue" alt="Version">
   <img src="https://img.shields.io/badge/node-%3E%3D22.18-brightgreen" alt="Node">
   <img src="https://img.shields.io/badge/protocol-MCP%20stdio-orange" alt="Protocol">
-  <img src="https://img.shields.io/badge/tests-115%20passing-success" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-116%20passing-success" alt="Tests">
   <img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="License">
 </p>
 
@@ -303,7 +303,7 @@ npm run typecheck   # tsc --noEmit
 npm test            # node --test
 ```
 
-本次结果：**类型检查 0 错误，115 项测试通过，0 失败**（Windows 11 + Node 24.19.0）。CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令。
+本次结果：**类型检查 0 错误，116 项测试通过，0 失败**（Windows 11 + Node 24.19.0）。CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令。
 
 覆盖：
 

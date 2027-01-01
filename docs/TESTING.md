@@ -8,7 +8,7 @@ npm test            # node --test
 npm run build       # 编译到 dist/
 ```
 
-本次结果：**类型检查 0 错误，115 项测试通过，0 失败**（Windows 11 + Node 24.19.0）。
+本次结果：**类型检查 0 错误，116 项测试通过，0 失败**（Windows 11 + Node 24.19.0）。
 
 另用真实 OpenAI 兼容端点（`deepseek-v4.1-flash`）跑过一次完整流程：扫描 → 复核 → 4 次写入申请 → 主模型批准 → 应用，4 个发现全部 `fix-applied`，最终文件同时保留 4 个修复（见下文"真实端点验证"）。
 
@@ -42,7 +42,7 @@ node examples/real-audit.ts
 | 文件 | 覆盖内容 |
 |---|---|
 | `tests/path-escape.test.ts` | `../` 越界、绝对路径越界、符号链接越界；`read_file` / `search` / `request_write_file` / `request_run_command` 的越界拒绝且不入队；`.env` 受保护文件拒绝；`search` 不泄露受保护文件 |
-| `tests/approval.test.ts` | 内容哈希不符拒绝且保持 pending；哈希匹配后应用写入；目标文件被改后批准作废（stale）且不覆盖；超时按拒绝处理（expired）；reject；run_command 仅在批准后以原文执行；日志包含申请/决定/写入事件 |
+| `tests/approval.test.ts` | 内容哈希不符拒绝且保持 pending；哈希匹配后应用写入；目标文件被改后批准作废（stale）且不覆盖；超时按拒绝处理（expired）；reject；run_command 仅在批准后以原文执行；批准后执行时间超过审批超时（50ms）仍记为 applied、不出现 approval_expired；日志包含申请/决定/写入事件 |
 | `tests/audit-stale-timeout.test.ts` | 审计级别的过期批准与超时：批准作废、finding 标记 `fix-rejected`、文件不变、审计正常完成 |
 | `tests/redaction.test.ts` | `.env`/私钥/`id_rsa`/`.ssh`/`.npmrc` 被拦截；OpenAI/Anthropic/AWS/GitHub/Slack token、PEM 私钥、Bearer、密码赋值被遮盖；审计时模型请求与日志均不含原始密钥 |
 | `tests/budget-cache.test.ts` | token 预算耗尽后剩余文件进入 `skipped(budget)` 并在报告列出；二次审计命中缓存（0 次模型调用）；改动 `b.ts` 后仅重查 `b.ts` 及其反向依赖 `a.ts` |
