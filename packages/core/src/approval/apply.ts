@@ -49,7 +49,60 @@ interface CappedStream {
   end(): Promise<void>;
 }
 
-function cappedStream(capBytes: number, spill?: fs.WriteStream, spillLabel?: string): CappedStream {
+/** A spill file that never throws: a failed write just disables the sink. */
+interface Spill {
+  write(chunk: Buffer): void;
+  end(): Promise<void>;
+  ok: boolean;
+}
+
+function openSpill(absPath: string): Spill | undefined {
+  let stream: fs.WriteStream;
+  try {
+    fs.mkdirSync(path.dirname(absPath), { recursive: true });
+    stream = fs.createWriteStream(absPath);
+  } catch {
+    return undefined;
+  }
+  const sink: Spill = {
+    ok: true,
+    write(chunk: Buffer) {
+      if (!sink.ok) return;
+      try {
+        stream.write(chunk);
+      } catch {
+        sink.ok = false;
+      }
+    },
+    end() {
+      return new Promise((resolve) => {
+        if (!sink.ok) {
+          resolve();
+          return;
+        }
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          resolve();
+        };
+        stream.once('error', () => {
+          sink.ok = false;
+          finish();
+        });
+        stream.end(finish);
+        // a stream stuck on a full disk must not hold the approval open
+        setTimeout(finish, KILL_GRACE_MS).unref?.();
+      });
+    },
+  };
+  stream.on('error', () => {
+    sink.ok = false;
+  });
+  return sink;
+}
+
+function cappedStream(capBytes: number, spill?: Spill, spillLabel?: string): CappedStream {
   const headCap = Math.floor(capBytes / 2);
   const tailCap = capBytes - headCap;
   const head: Buffer[] = [];
@@ -59,7 +112,7 @@ function cappedStream(capBytes: number, spill?: fs.WriteStream, spillLabel?: str
   return {
     push(chunk: Buffer) {
       total += chunk.length;
-      if (spill) spill.write(chunk);
+      if (spill && spill.ok) spill.write(chunk);
       let rest = chunk;
       if (headLen < headCap) {
         const room = headCap - headLen;
@@ -77,7 +130,7 @@ function cappedStream(capBytes: number, spill?: fs.WriteStream, spillLabel?: str
       const h = Buffer.concat(head);
       if (total <= capBytes) return Buffer.concat([h, tail]).toString('utf8');
       const omitted = total - capBytes;
-      const where = spillLabel ? `; full output: ${spillLabel}` : '';
+      const where = spillLabel && (!spill || spill.ok) ? `; full output: ${spillLabel}` : '';
       return `${h.toString('utf8')}\n… [${omitted} bytes omitted${where}] …\n${tail.toString('utf8')}`;
     },
     isTruncated() {
@@ -85,9 +138,7 @@ function cappedStream(capBytes: number, spill?: fs.WriteStream, spillLabel?: str
     },
     end() {
       if (!spill) return Promise.resolve();
-      return new Promise((resolve) => {
-        spill.end(() => resolve());
-      });
+      return spill.end();
     },
   };
 }
@@ -121,22 +172,8 @@ export function runPwsh(
     });
 
     const cap = opts.outputCapBytes && opts.outputCapBytes > 0 ? opts.outputCapBytes : OUTPUT_CAP;
-    let outSpill: fs.WriteStream | undefined;
-    let errSpill: fs.WriteStream | undefined;
-    try {
-      if (opts.stdoutPath) {
-        fs.mkdirSync(path.dirname(opts.stdoutPath), { recursive: true });
-        outSpill = fs.createWriteStream(opts.stdoutPath);
-      }
-      if (opts.stderrPath) {
-        fs.mkdirSync(path.dirname(opts.stderrPath), { recursive: true });
-        errSpill = fs.createWriteStream(opts.stderrPath);
-      }
-    } catch {
-      // a spill file that cannot be opened must not stop the command
-      outSpill = undefined;
-      errSpill = undefined;
-    }
+    const outSpill = opts.stdoutPath ? openSpill(opts.stdoutPath) : undefined;
+    const errSpill = opts.stderrPath ? openSpill(opts.stderrPath) : undefined;
     const out = cappedStream(cap, outSpill, opts.stdoutLabel);
     const err = cappedStream(cap, errSpill, opts.stderrLabel);
     let timedOut = false;
@@ -158,8 +195,8 @@ export function runPwsh(
           exitCode,
           timedOut,
           truncated: out.isTruncated() || err.isTruncated(),
-          stdoutLog: outSpill ? opts.stdoutLabel : undefined,
-          stderrLog: errSpill ? opts.stderrLabel : undefined,
+          stdoutLog: outSpill?.ok ? opts.stdoutLabel : undefined,
+          stderrLog: errSpill?.ok ? opts.stderrLabel : undefined,
         });
       });
     };

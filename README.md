@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/version-0.1.0-blue" alt="Version">
   <img src="https://img.shields.io/badge/node-%3E%3D22.18-brightgreen" alt="Node">
   <img src="https://img.shields.io/badge/protocol-MCP%20stdio%20%2B%20HTTP-orange" alt="Protocol">
-  <img src="https://img.shields.io/badge/tests-129%20passing-success" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-140%20passing-success" alt="Tests">
   <img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="License">
 </p>
 
@@ -161,7 +161,7 @@ npm run build                        # 编译到 dist/
 npm run typecheck                    # tsc --noEmit
 node --test                          # 运行测试（假模型，不联网）
 
-node packages/mcp/src/index.ts       # 直接以 TS 源码启动 MCP 服务
+node dist/mcp/src/index.js        # 启动 MCP 服务（先 npm run build；开发期可用 node packages/mcp/src/index.ts）
 ```
 
 ## 快速开始
@@ -175,7 +175,7 @@ node packages/mcp/src/index.ts       # 直接以 TS 源码启动 MCP 服务
   "mcpServers": {
     "nu0vo-audit": {
       "command": "node",
-      "args": ["<path-to>/nu0vo-audit/packages/mcp/src/index.ts"]
+      "args": ["<path-to>/nu0vo-audit/dist/mcp/src/index.js"]
     }
   }
 }
@@ -185,7 +185,7 @@ node packages/mcp/src/index.ts       # 直接以 TS 源码启动 MCP 服务
 
 ```
 start_audit({ root, providers, models, tokenBudget, concurrency })
-→ 轮询 get_status 直到 running / awaiting_approval / completed
+→ 轮询 get_status 直到 state 为 completed / failed / cancelled；state 为 awaiting_approval 时先处理审批
 → list_pending({ auditId })
 → 逐条读 payload 原文（完整 diff 或完整命令原文）→ approve({ requestId, contentHash }) 或 reject({ requestId, reason })
 → 重复直到 state === 'completed'
@@ -235,10 +235,10 @@ console.log(report.findings, report.skipped);
 $env:NU0VO_BASE  = '<openai-compatible-base-url>'
 $env:NU0VO_KEY   = '<key>'
 $env:NU0VO_MODEL = 'deepseek-v4.1-flash'   # 可选
-node examples/real-audit.ts
+node dist/mcp/src/index.js           # 起 MCP 服务后由主模型按上文工作流驱动
 ```
 
-该脚本会在 `examples/demo-project` 的临时副本上跑完整流程（扫描 → 复核 → 申请 → 演示脚本自动批准 → 应用） 并打印 diff、发现与 token 用量 演示脚本替主模型自动批准只是为了观察流程 真实使用请遵循 [SKILL.md](SKILL.md) 的审批准则
+仓库里的 `examples/real-audit.ts` 与 `examples/demo-project` 不在 npm 发布包内 克隆仓库后可用 `node examples/real-audit.ts` 在演示项目的临时副本上跑完整流程（扫描 → 复核 → 申请 → 演示脚本自动批准 → 应用） 演示脚本替主模型自动批准只是为了观察流程 真实使用请遵循 [SKILL.md](SKILL.md) 的审批准则
 
 ## MCP 工具
 
@@ -251,6 +251,9 @@ node examples/real-audit.ts
 | `approve` | 批准申请 必须原样回传 `contentHash` |
 | `reject` | 拒绝申请 可附理由 |
 | `get_report` | 完整报告；`format: "markdown"` 渲染并写入报告目录 |
+| `list_decisions` | 需要项目所有者决定的改动（超过阈值的修改）列表 可按 `status` 过滤 |
+| `decide_fix` | 对决定项下结论：`apply` / `skip` / `custom`（附 `note` 让 fixer 重做） |
+| `escalate_fix` | 把一条待审批申请升级为项目所有者决定 |
 | `revalidate` | 复核已有发现 给出 `confirmed` / `false-positive` / `fixed` 结论 |
 | `export_report` | 把报告写成 Markdown 或 JSON 返回路径与内容 |
 | `revert` | 撤销已应用的文件修改 |
@@ -272,6 +275,8 @@ node examples/real-audit.ts
 | `maxFileBytes` | `4 * 1024 * 1024` | 超过则跳过并标记 `too-large`；低于上限但超过提示窗口（60k 字符）的文件按行分段审计 超长单行会被切片 行号自动换算 |
 | `maxCommandOutputBytes` | `64 * 1024` | 单个命令流留在内存里的预算 完整输出总是落到 `<root>/.nu0vo/commands/<id>.stdout.log` 与 `.stderr.log` |
 | `commandTimeoutMs` | `120000` | 命令执行超时 |
+| `maxContextBytes` | `1 MiB` | `contextFile` 的大小上限 超出直接报错 |
+| `projectId` | 项目根路径哈希 | 缓存键里的项目标识 |
 | `scrubEnv` | `true` | 子进程剔除 `*_KEY/*_TOKEN/*_SECRET/*_PASSWORD` 等环境变量 |
 | `include` / `exclude` | `['**/*']` / 默认排除 `node_modules`、`.git`、`.nu0vo`、`dist`、`build`、`coverage` | 文件筛选 glob |
 | `cacheDir` | `<root>/.nu0vo/cache` | 结果缓存目录 |
@@ -304,9 +309,11 @@ nu0vo-audit/
 ├── SKILL.md              # 只给主模型：使用说明 + 审批准则
 ├── README.md
 ├── LICENSE               # Apache-2.0
-├── NOTICE                # 版权声明\n├── icon-512.png
+├── NOTICE                # 版权声明
+├── icon-512.png
 ├── docs/
-│   ├── index.html        # GitHub Pages 文档站\n│   └── TESTING.md        # 测试清单与未测部分
+│   ├── index.html        # GitHub Pages 文档站
+│   └── TESTING.md        # 测试清单与未测部分
 ├── examples/
 │   ├── demo-project/     # 含故意漏洞的演示项目
 │   └── real-audit.ts     # 真实端点完整流程脚本
@@ -314,7 +321,7 @@ nu0vo-audit/
 │   ├── core/src/         # provider、沙盒、审批、调度、风险排序、缓存、agent loop、编排
 │   └── mcp/src/          # MCP 服务：stdio JSON-RPC 与 HTTP/SSE 两种传输
 ├── dist/                 # npm run build 产物（发布包入口）
-└── tests/                # 133 项测试
+└── tests/                # 140 项测试
 ```
 
 ## 测试与质量
@@ -324,7 +331,7 @@ npm run typecheck   # tsc --noEmit
 npm test            # node --test
 ```
 
-本次结果：**类型检查 0 错误 133 项测试通过 0 失败**（Windows 11 + Node 24.19.0） CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令
+本次结果：**类型检查 0 错误 140 项测试通过 0 失败**（Windows 11 + Node 24.19.0） CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令
 
 覆盖：
 
@@ -348,8 +355,9 @@ npm test            # node --test
 - 跨文件上下文：import 图摘要（导出符号、依赖及其导出名、导入者调用点）进入 scout / reviewer 的 DATA 块
 - 脱敏高熵检测：24 字符以上、4.4 bit/字符、混合字母数字的随机串被遮盖 普通代码与十六进制摘要保持可读
 - 原子写：`writeVerifiedSync` 句柄校验 + 临时文件 + `fsync` + inode 复核 + `rename` 不留临时文件 符号链接只写根内目标；`removeVerifiedSync` 哈希不符不删；`Applier` 的 apply 与 revert 都走这套
-- HTTP / SSE 传输：`POST /mcp` JSON-RPC（含批量与通知 202）、`GET /mcp` SSE 流与心跳、`/health`、Bearer 鉴权（常量时间比较）、请求体 413、在途 429、未知路由 404
-- 命令输出：头尾保留 + 省略标记 + 完整流落盘与路径回传 上限可配；4 MiB 以内的文件都按行分段审计（含 120k 字符单行切片）`maxStepsPerAgent` 默认 20`n- 其他：`get_findings` 分页；`fake` provider 可关闭 / 限制请求保留；默认预算 1,000,000；`openVerified` 读路径校验
+- HTTP / SSE 传输：`POST /mcp` JSON-RPC（含批量与通知 202）、`GET /mcp` SSE 流与心跳、`/health`、Bearer 鉴权（常量时间比较）、只接受 `application/json`（415）且拒绝非本机 `Origin`（403）、请求体 413、在途 429、未知路由 404
+- 命令输出：头尾保留 + 省略标记 + 完整流落盘与路径回传 上限可配；4 MiB 以内的文件都按行分段审计（含 120k 字符单行切片）`maxStepsPerAgent` 默认 20
+- 其他：`get_findings` 分页；`fake` provider 可关闭 / 限制请求保留；默认预算 1,000,000；`openVerified` 读路径校验
 
 另用真实 OpenAI 兼容端点（`deepseek-v4.1-flash`）跑通完整流程：4 个发现全部 `fix-applied` 最终文件同时保留 4 个修复 第一次真实运行暴露的并发覆盖问题已修复并加了回归测试
 

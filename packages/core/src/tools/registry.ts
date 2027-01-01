@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type {
   ApprovalDecision,
@@ -32,6 +33,8 @@ export interface ToolContext {
    * changes to the project owner instead of the approval queue.
    */
   proposalGate?: (p: WriteProposal) => ProposalGateResult | Promise<ProposalGateResult>;
+  /** Maps [REDACTED:*] placeholders back to the secrets the model never saw. */
+  restore?: (s: string) => { text: string; unresolved: number };
 }
 
 export interface WriteProposal {
@@ -138,6 +141,9 @@ export const PATCH_TOOL_SCHEMA: ToolSchema = {
   },
 };
 
+/** Inline budget for one read_file answer; bigger files must be paged. */
+const READ_FILE_CAP = 64 * 1024;
+
 function truncate(s: string, max = 16000): string {
   if (s.length <= max) return s;
   return s.slice(0, max) + `\n...[truncated ${s.length - max} chars]`;
@@ -200,10 +206,23 @@ async function readFileTool(args: Record<string, unknown>, ctx: ToolContext): Pr
   const start = Math.max(1, Number(args.start ?? 1) || 1);
   const end = Math.min(lines.length, Number(args.end ?? lines.length) || lines.length);
   const out: string[] = [];
-  for (let i = start; i <= end; i++) out.push(`${i}: ${lines[i - 1]}`);
-  ctx.logger.log('file_read', { path: rel, agentId: ctx.agentId, lines: out.length });
+  let total = 0;
+  let stoppedAt = end;
+  for (let i = start; i <= end; i++) {
+    const row = `${i}: ${lines[i - 1]}`;
+    if (total + row.length + 1 > READ_FILE_CAP) {
+      stoppedAt = i - 1;
+      break;
+    }
+    total += row.length + 1;
+    out.push(row);
+  }
+  ctx.logger.log('file_read', { path: rel, agentId: ctx.agentId, lines: out.length, capped: stoppedAt < end });
   if (ctx.targetFile === rel) {
     ctx.expectedFileHash = fileHash(abs) ?? '';
+  }
+  if (stoppedAt < end) {
+    out.push(`... [read_file cut off at line ${stoppedAt}; ask again with start=${stoppedAt + 1} to continue]`);
   }
   return out.join('\n');
 }
@@ -254,7 +273,7 @@ async function searchTool(args: Record<string, unknown>, ctx: ToolContext): Prom
   }
 
   const glob = args.glob ? String(args.glob) : null;
-  const maxResults = Math.max(1, Number(args.maxResults ?? 50) || 50);
+  const maxResults = Math.min(500, Math.max(1, Number(args.maxResults ?? 50) || 50));
   const files = walkFiles(baseAbs);
   const results: string[] = [];
 
@@ -303,19 +322,33 @@ async function requestWriteTool(args: Record<string, unknown>, ctx: ToolContext)
     return `ERROR: ${(e as Error).message}`;
   }
 
-  const newContent = String(args.newContent ?? '');
+  if (typeof args.newContent !== 'string') return 'ERROR: newContent must be a string';
+  let newContent = args.newContent;
   let oldContent: string | null = null;
+  let baseFileHash = '';
   try {
-    oldContent = fs.readFileSync(abs, 'utf8');
+    // one read gives both the old text and the hash the approval binds to
+    const raw = fs.readFileSync(abs);
+    oldContent = raw.toString('utf8');
+    baseFileHash = createHash('sha256').update(raw).digest('hex');
   } catch {
     oldContent = null;
+    baseFileHash = '';
   }
-  const baseFileHash = fileHash(abs) ?? '';
 
   // A fixer must base its change on the current file content. If the file
   // changed after the fixer read it, refuse and ask it to re-read.
   if (ctx.expectedFileHash !== undefined && ctx.targetFile === rel && baseFileHash !== ctx.expectedFileHash) {
     return `ERROR: ${rel} changed since it was read; re-read the file and submit a new request based on the current content.`;
+  }
+  if (newContent.includes('[REDACTED:') && ctx.restore) {
+    // the fixer rewrote a redacted copy: put the real secrets back before the
+    // change is diffed and shown for approval
+    const back = ctx.restore(newContent);
+    if (back.unresolved > 0) {
+      return `ERROR: the new content has ${back.unresolved} [REDACTED:*] placeholder(s) with no matching secret. Keep every placeholder exactly where it was (or use request_patch_file on the lines you change) and submit again.`;
+    }
+    newContent = back.text;
   }
   const reason = args.reason ? String(args.reason) : undefined;
   return submitWrite(ctx, rel, oldContent, newContent, baseFileHash, reason);
@@ -389,7 +422,8 @@ async function requestPatchTool(args: Record<string, unknown>, ctx: ToolContext)
   if (!Number.isInteger(startLine) || !Number.isInteger(endLine)) {
     return 'ERROR: startLine and endLine must be integers';
   }
-  const replacement = String(args.replacement ?? '');
+  if (typeof args.replacement !== 'string') return 'ERROR: replacement must be a string';
+  let replacement = args.replacement;
 
   let oldContent: string;
   try {
@@ -408,13 +442,13 @@ async function requestPatchTool(args: Record<string, unknown>, ctx: ToolContext)
     return `ERROR: ${(e as Error).message}`;
   }
 
-  const baseFileHash = fileHash(resolveInRoot(ctx.root, rel)) ?? '';
+  const baseFileHash = createHash('sha256').update(Buffer.from(oldContent, 'utf8')).digest('hex');
   if (ctx.expectedFileHash !== undefined && ctx.targetFile === rel && baseFileHash !== ctx.expectedFileHash) {
     return `ERROR: ${rel} changed since it was read; re-read the file and submit a new request based on the current content.`;
   }
 
-  const eol = oldContent.includes('\r\n') ? '\r\n' : '\n';
-  const lines = oldContent.split(/\r?\n/);
+  // lines keep their own ending: split on \n only, so a \r stays with its line
+  const lines = oldContent.split('\n');
   const total = lines.length;
   if (startLine < 1 || startLine > total + 1) {
     return `ERROR: startLine out of range (1..${total + 1})`;
@@ -422,9 +456,22 @@ async function requestPatchTool(args: Record<string, unknown>, ctx: ToolContext)
   if (endLine < startLine - 1) return 'ERROR: endLine must be >= startLine - 1';
   if (endLine > total) return `ERROR: endLine out of range (max ${total})`;
 
-  const replacementLines = replacement.length === 0 ? [] : replacement.split(/\r?\n/);
+  const replacedRegion = lines.slice(startLine - 1, endLine).join('\n');
+  if (replacement.includes('[REDACTED:') && ctx.restore) {
+    // restore against the replaced region only, so placeholders outside the
+    // patch cannot shift the mapping
+    const region = redact(replacedRegion);
+    const back = region.restore(replacement);
+    if (back.unresolved > 0) {
+      return `ERROR: the replacement has ${back.unresolved} [REDACTED:*] placeholder(s) that do not match a secret in the lines it replaces. Keep the placeholder lines unchanged and patch only the code around them.`;
+    }
+    replacement = back.text;
+  }
+  const crlf = (lines[startLine - 1] ?? (oldContent.includes('\r\n') ? '\r' : '')).endsWith('\r');
+  const replacementLines =
+    replacement.length === 0 ? [] : replacement.split(/\r?\n/).map((l) => (crlf ? l + '\r' : l));
   const nextLines = [...lines.slice(0, startLine - 1), ...replacementLines, ...lines.slice(endLine)];
-  const newContent = nextLines.join(eol);
+  const newContent = nextLines.join('\n');
   if (newContent === oldContent) return 'ERROR: the patch does not change the file';
 
   const reason = args.reason ? String(args.reason) : undefined;

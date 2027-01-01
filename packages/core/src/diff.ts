@@ -178,8 +178,10 @@ export function unifiedDiff(
   newName: string,
   context = 3,
 ): string {
-  const a = oldText === null ? [] : oldText.split(/\r?\n/);
-  const b = newText.split(/\r?\n/);
+  // split on \n only: a trailing \r stays on its line, so a change of line
+  // endings shows up as a change instead of vanishing from the diff
+  const a = oldText === null ? [] : oldText.split('\n');
+  const b = newText.split('\n');
   const ops = normalizeOps(computeOps(a, b));
   const entries = buildEntries(a, b, ops);
 
@@ -221,7 +223,8 @@ export function unifiedDiff(
     out += `@@ -${oldStart},${oldCount} +${newStart},${newCount} @@\n`;
     for (const x of sub) {
       const prefix = x.type === 'eq' ? ' ' : x.type === 'del' ? '-' : '+';
-      out += prefix + x.text + '\n';
+      const shown = x.text.endsWith('\r') ? x.text.slice(0, -1) + '  (CRLF)' : x.text;
+      out += prefix + shown + '\n';
     }
   }
   return out;

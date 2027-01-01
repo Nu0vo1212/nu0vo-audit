@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DepGraph } from './deps.ts';
+import { redact } from '../sandbox/redact.ts';
 
 /**
  * Cross-file context for the audit prompts.
@@ -59,7 +60,8 @@ export function exportedNames(content: string): string[] {
 
 function readText(root: string, file: string): string {
   try {
-    return fs.readFileSync(path.join(root, file), 'utf8');
+    // neighbour content goes into the prompt as well, so it gets the same mask
+    return redact(fs.readFileSync(path.join(root, file), 'utf8')).text;
   } catch {
     return '';
   }

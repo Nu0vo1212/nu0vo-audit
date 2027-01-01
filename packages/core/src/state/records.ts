@@ -27,6 +27,10 @@ export interface FileRecord {
   stage: RecordStage;
   scoutModel: string;
   reviewerModel?: string;
+  /** Prompt version that produced the record; a mismatch invalidates resume. */
+  promptVersion?: string;
+  /** Hash of the context file the record was produced with. */
+  contextHash?: string;
   updatedAt: number;
   findings: Finding[];
   /** Append-only: one entry per completed analysis pass. */

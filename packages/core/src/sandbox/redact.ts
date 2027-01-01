@@ -145,15 +145,32 @@ export function isDenied(relPath: string, root?: string): boolean {
 interface SecretRule {
   kind: string;
   re: RegExp;
-  to: string | ((...groups: string[]) => string);
+  to: string | ((match: string, groups: string[]) => string);
+}
+
+const TYPE_WORDS = /^(?:string|number|boolean|any|unknown|object|never|void|null|undefined|true|false|await|new|const|let|var|bigint|symbol|Record|Promise|Array)$/;
+
+/**
+ * An unquoted `key: value` / `key=value` is only a secret when the value looks
+ * like a literal token. Type annotations (`token: string;`), member reads
+ * (`config.apiKey`) and calls (`await loadSecret()`) are code, not secrets.
+ */
+function looksLikeLiteralSecret(value: string, next: string): boolean {
+  const v = value.replace(/[;,)\]]+$/, '');
+  if (v.length < 4) return false;
+  if (TYPE_WORDS.test(v)) return false;
+  if (/[.(\[{<>$]/.test(v)) return false;
+  if (next === '(' || next === '[') return false;
+  return true;
 }
 
 const SECRET_RULES: SecretRule[] = [
   {
     kind: 'private-key',
     // Also matches a truncated block with no END marker (leak of key material).
+    // The newlines of the block are kept so line numbers stay aligned with the file.
     re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
-    to: '[REDACTED:private-key]',
+    to: (m) => '[REDACTED:private-key]' + '\n'.repeat((m.match(/\n/g) ?? []).length),
   },
   { kind: 'anthropic-key', re: /sk-ant-[A-Za-z0-9_-]{20,}/g, to: '[REDACTED:anthropic-key]' },
   { kind: 'openai-key', re: /sk-[A-Za-z0-9_-]{20,}/g, to: '[REDACTED:openai-key]' },
@@ -171,13 +188,21 @@ const SECRET_RULES: SecretRule[] = [
   {
     kind: 'assignment',
     re: /((?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key)\s*[:=]\s*['"])(?!\[REDACTED)[^'"]{4,}(['"])/gi,
-    to: (g1: string, g2: string) => `${g1}[REDACTED:secret]${g2}`,
+    to: (_m, g) => `${g[0]}[REDACTED:secret]${g[1]}`,
   },
   {
     // Unquoted assignments: .env (`DB_PASSWORD=hunter2`) and YAML (`password: sup3rs3cret`).
     kind: 'assignment',
-    re: /((?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key)\s*[:=]\s*)(?!\[REDACTED)[^\s'"]{4,}/gi,
-    to: (g1: string) => `${g1}[REDACTED:secret]`,
+    re: /((?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key)\s*[:=]\s*)(?!\[REDACTED)([^\s'"]{4,})(.?)/gi,
+    to: (m, g) => {
+      const prefix = g[0];
+      const rawValue = g[1];
+      const next = g[2] ?? '';
+      const trail = rawValue.match(/[;,)\]]+$/)?.[0] ?? '';
+      const value = rawValue.slice(0, rawValue.length - trail.length);
+      if (!looksLikeLiteralSecret(value, next)) return m;
+      return `${prefix}[REDACTED:secret]${trail}${next}`;
+    },
   },
 ];
 
@@ -201,6 +226,7 @@ const HIGH_ENTROPY_MIN_LEN = 24;
 /** Bits per character a run must reach to count as opaque. */
 const HIGH_ENTROPY_BITS = 4.4;
 const HIGH_ENTROPY_CANDIDATE = /[A-Za-z0-9+/_=-]{24,}/g;
+const TOKEN_RE = /\[REDACTED:[a-z-]+\]/g;
 
 /**
  * Mask opaque high-entropy runs (API keys, session ids, base64 blobs) that no
@@ -208,7 +234,7 @@ const HIGH_ENTROPY_CANDIDATE = /[A-Za-z0-9+/_=-]{24,}/g;
  * counts only when it mixes letters and digits, uses at least three character
  * classes, and reaches the entropy threshold.
  */
-export function redactHighEntropy(text: string): { text: string; count: number } {
+export function redactHighEntropy(text: string, originals?: string[]): { text: string; count: number } {
   let count = 0;
   const out = text.replace(HIGH_ENTROPY_CANDIDATE, (m) => {
     if (m.length < HIGH_ENTROPY_MIN_LEN) return m;
@@ -217,32 +243,100 @@ export function redactHighEntropy(text: string): { text: string; count: number }
     if (classes < 3 || !/[0-9]/.test(m)) return m;
     if (shannonEntropy(m) < HIGH_ENTROPY_BITS) return m;
     count++;
+    originals?.push(m);
     return '[REDACTED:high-entropy]';
   });
   return { text: out, count };
 }
 
+export interface RedactResult {
+  text: string;
+  hits: RedactionHit[];
+}
+
+export interface RedactedText extends RedactResult {
+  /**
+   * Put the masked originals back into text a model produced from the redacted
+   * copy: placeholders are matched to the originals of the same kind in order.
+   * `unresolved` counts placeholders that had no original left (the model
+   * invented or duplicated one), which callers treat as a refused write.
+   */
+  restore(candidate: string): { text: string; unresolved: number };
+}
+
 /** Mask secrets in text before sending it to a model or writing it to a log. */
-export function redact(text: string): RedactResult {
+export function redact(text: string): RedactedText {
   let out = text;
   const hits: RedactionHit[] = [];
+  type RestoreItem = { original: string; swallow: number };
+  const originals = new Map<string, RestoreItem[]>();
+  const remember = (token: string, item: RestoreItem) => {
+    const arr = originals.get(token) ?? [];
+    arr.push(item);
+    originals.set(token, arr);
+  };
   for (const rule of SECRET_RULES) {
     rule.re.lastIndex = 0;
     let count = 0;
     out = out.replace(rule.re, (...args: unknown[]) => {
+      const match = String(args[0]);
+      const groups = args.slice(1, -2) as string[];
+      const replaced = typeof rule.to === 'function' ? rule.to(match, groups) : rule.to;
+      if (replaced === match) return match;
       count++;
-      if (typeof rule.to === 'function') {
-        const groups = args.slice(1, -2) as string[];
-        return rule.to(...groups);
+      const token = replaced.match(TOKEN_RE)?.[0];
+      if (token) {
+        if (rule.kind === 'private-key') {
+          // the block keeps its line count with bare newlines: put the whole block back
+          remember(token, { original: match, swallow: (match.match(/\n/g) ?? []).length });
+        } else {
+          const at = replaced.indexOf(token);
+          const suffix = replaced.length - at - token.length;
+          const secret = match.slice(at, match.length - suffix);
+          remember(token, { original: secret.length > 0 ? secret : match, swallow: 0 });
+        }
       }
-      return rule.to;
+      return replaced;
     });
     if (count > 0) hits.push({ kind: rule.kind, count });
+  }  const entropyOriginals: string[] = [];
+  const entropy = redactHighEntropy(out, entropyOriginals);
+  if (entropyOriginals.length > 0) {
+    for (const o of entropyOriginals) remember('[REDACTED:high-entropy]', { original: o, swallow: 0 });
   }
-  const entropy = redactHighEntropy(out);
   if (entropy.count > 0) {
     out = entropy.text;
     hits.push({ kind: 'high-entropy', count: entropy.count });
   }
-  return { text: out, hits };
+  const queues = new Map<string, RestoreItem[]>();
+  for (const [k, v] of originals) queues.set(k, [...v]);
+  const restore = (candidate: string): { text: string; unresolved: number } => {
+    let unresolved = 0;
+    let result = '';
+    let cursor = 0;
+    const re = /\[REDACTED:[a-z-]+\]/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(candidate)) !== null) {
+      result += candidate.slice(cursor, m.index);
+      const q = queues.get(m[0]);
+      const item = q?.shift();
+      if (item) {
+        result += item.original;
+        let j = m.index + m[0].length;
+        let skip = item.swallow;
+        while (skip > 0 && candidate[j] === '\n') {
+          j++;
+          skip--;
+        }
+        cursor = j;
+        re.lastIndex = j;
+      } else {
+        unresolved++;
+        result += m[0];
+        cursor = m.index + m[0].length;
+      }
+    }
+    result += candidate.slice(cursor);
+    return { text: result, unresolved };
+  };  return { text: out, hits, restore };
 }

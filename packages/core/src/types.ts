@@ -238,7 +238,7 @@ export interface DecisionRequest {
   changeContent: string;
   /** Why the fixer proposes this change. */
   reason: string;
-  status: 'pending' | 'applied' | 'skipped' | 'custom';
+  status: 'pending' | 'applied' | 'skipped' | 'custom' | 'reverted';
   createdAt: number;
   decidedAt?: number;
   decidedBy?: string;
@@ -316,6 +316,8 @@ export interface AuditStatus {
     falsePositive: number;
     fixed: number;
   };
+  /** Set when the run failed; same text as the report's error field. */
+  error?: string;
 }
 
 export interface AuditReport {

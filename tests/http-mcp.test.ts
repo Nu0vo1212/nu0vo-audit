@@ -4,7 +4,13 @@ import http from 'node:http';
 import { createHttpServer } from '../packages/mcp/src/http.ts';
 import { TOOL_LIST } from '../packages/mcp/src/server.ts';
 
-function post(url: string, body: unknown, token?: string, raw = false): Promise<{ status: number; json: any }> {
+function post(
+  url: string,
+  body: unknown,
+  token?: string,
+  raw = false,
+  extraHeaders: Record<string, string> = {},
+): Promise<{ status: number; json: any }> {
   return new Promise((resolve, reject) => {
     const text = raw ? String(body) : JSON.stringify(body);
     const u = new URL(url);
@@ -18,6 +24,7 @@ function post(url: string, body: unknown, token?: string, raw = false): Promise<
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(text),
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...extraHeaders,
         },
       },
       (res) => {
@@ -153,6 +160,48 @@ test('HTTP transport: body cap, in-flight cap and unknown routes', async () => {
 
     const notFound = await post(handle.url.replace('/mcp', '/nope'), { jsonrpc: '2.0', id: 1, method: 'ping' });
     assert.equal(notFound.status, 404);
+  } finally {
+    await handle.close();
+  }
+});
+
+test('HTTP transport: JSON content type, local origin only, notification and null id', async () => {
+  const handle = createHttpServer({ port: 0 });
+  try {
+    await new Promise<void>((r) => handle.server.once('listening', () => r()));
+
+    // a browser can POST text/plain cross-site without a preflight
+    const plain = await post(handle.url, { jsonrpc: '2.0', id: 1, method: 'ping' }, undefined, false, {
+      'Content-Type': 'text/plain',
+    });
+    assert.equal(plain.status, 415);
+
+    const foreign = await post(handle.url, { jsonrpc: '2.0', id: 1, method: 'ping' }, undefined, false, {
+      Origin: 'https://evil.example',
+    });
+    assert.equal(foreign.status, 403);
+
+    const local = await post(handle.url, { jsonrpc: '2.0', id: 1, method: 'ping' }, undefined, false, {
+      Origin: 'http://127.0.0.1:5173',
+    });
+    assert.equal(local.status, 200);
+
+    // no id: a notification is executed but never answered
+    const notify = await post(handle.url, { jsonrpc: '2.0', method: 'notifications/initialized' });
+    assert.equal(notify.status, 202);
+    assert.equal(notify.json, null);
+
+    // an explicit null id is invalid, not a notification
+    const nullId = await post(handle.url, { jsonrpc: '2.0', id: null, method: 'ping' });
+    assert.equal(nullId.status, 400);
+    assert.equal(nullId.json.error.code, -32600);
+
+    const emptyBatch = await post(handle.url, []);
+    assert.equal(emptyBatch.status, 400);
+    assert.equal(emptyBatch.json.error.code, -32600);
+
+    const wrongVersion = await post(handle.url, { jsonrpc: '1.0', id: 1, method: 'ping' });
+    assert.equal(wrongVersion.json.error.code, -32600);
   } finally {
     await handle.close();
   }

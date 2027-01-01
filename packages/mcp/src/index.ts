@@ -79,6 +79,17 @@ export function createStdioServer() {
   process.stdin.on('end', () => {
     if (buffer.trim()) handleLine(buffer);
     buffer = '';
+    // the client closed the pipe: answer what is already in flight, then stop
+    // instead of sitting on approval timers until they expire
+    const deadline = Date.now() + 2000;
+    const stop = () => {
+      if (inflight > 0 && Date.now() < deadline) {
+        setTimeout(stop, 25).unref?.();
+        return;
+      }
+      process.exit(0);
+    };
+    setTimeout(stop, 25).unref?.();
   });
 
   return server;
@@ -112,6 +123,10 @@ if (isMainModule()) {
       maxBodyBytes: envInt('NU0VO_MCP_MAX_LINE_BYTES', 4 * 1024 * 1024),
       maxInflight: envInt('NU0VO_MCP_MAX_INFLIGHT', 64),
       keepAliveMs: envInt('NU0VO_HTTP_KEEPALIVE_MS', 15_000),
+    });
+    handle.server.on('error', (e: NodeJS.ErrnoException) => {
+      process.stderr.write(`[nu0vo-audit-mcp] http server error: ${e.code ?? ''} ${e.message}\n`);
+      process.exit(1);
     });
     handle.server.on('listening', () => {
       process.stdout.write(

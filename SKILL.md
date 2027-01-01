@@ -56,7 +56,7 @@
 
 ```
 start_audit({ root: "<项目路径>", models: { scout, reviewer, fixer }, tokenBudget: 1000000 })
-→ 轮询 get_status 直到 state 为 running/awaiting_approval/completed
+→ 轮询 get_status 直到 state 为 completed/failed/cancelled；state 为 awaiting_approval 时先按第 4 步处理审批
 → list_pending({ auditId })
 → 对每条：读 payload 原文 → approve({ requestId, contentHash }) 或 reject({ requestId, reason })
 → 重复直到 state === 'completed'

@@ -148,6 +148,7 @@ function toolContextFor(
     targetFile?: string;
     expectedFileHash?: string;
     proposalGate?: (p: WriteProposal) => ProposalGateResult | Promise<ProposalGateResult>;
+    restore?: (s: string) => { text: string; unresolved: number };
   },
 ) {
   return {
@@ -162,6 +163,7 @@ function toolContextFor(
     targetFile: extra?.targetFile,
     expectedFileHash: extra?.expectedFileHash,
     proposalGate: extra?.proposalGate,
+    restore: extra?.restore,
   };
 }
 
@@ -245,6 +247,8 @@ export async function runFixer(
     proposalGate?: (p: WriteProposal) => ProposalGateResult | Promise<ProposalGateResult>;
     /** Line window for files too large to send whole. */
     window?: FixWindow;
+    /** Puts masked secrets back when the fixer writes a file based on the redacted copy. */
+    restore?: (s: string) => { text: string; unresolved: number };
   },
 ): Promise<string> {
   const { provider, ref } = resolveProvider(rt, 'fixer');

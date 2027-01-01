@@ -25,6 +25,9 @@ const DEFAULT_MAX_BODY = 4 * 1024 * 1024;
 const DEFAULT_MAX_INFLIGHT = 64;
 const DEFAULT_KEEP_ALIVE_MS = 15_000;
 
+/** Origins a local MCP client may send: this machine only. */
+const LOCAL_ORIGIN = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
+
 function tokenMatches(expected: string, got: string | undefined): boolean {
   if (!got) return false;
   const a = crypto.createHash('sha256').update(expected).digest();
@@ -161,6 +164,20 @@ export function createHttpServer(opts: HttpServerOptions = {}): HttpServerHandle
       return;
     }
 
+    // A browser can send a cross-site POST with Content-Type: text/plain
+    // without a preflight. Requiring JSON forces a preflight, which this
+    // server never grants, and a foreign Origin is refused outright.
+    const ctype = String(req.headers['content-type'] ?? '').toLowerCase();
+    if (!ctype.startsWith('application/json')) {
+      json(res, 415, { error: 'unsupported media type', hint: 'send Content-Type: application/json' });
+      return;
+    }
+    const origin = req.headers.origin;
+    if (origin && !LOCAL_ORIGIN.test(String(origin))) {
+      json(res, 403, { error: 'forbidden origin', origin: String(origin) });
+      return;
+    }
+
     let body: string | null;
     try {
       body = await readBody(req);
@@ -182,16 +199,19 @@ export function createHttpServer(opts: HttpServerOptions = {}): HttpServerHandle
     }
 
     if (Array.isArray(parsed)) {
-      const out: McpResponse[] = [];
-      for (const item of parsed) {
-        const r = await dispatch(item as McpRequest);
-        if (r) out.push(r);
+      if (parsed.length === 0) {
+        json(res, 400, rpcError(-32600, 'invalid request: empty batch'));
+        return;
       }
+      // a batch runs concurrently so one long tool call does not block the rest
+      const settled = await Promise.all(parsed.map((item) => dispatch(item as McpRequest)));
+      const out = settled.filter((r): r is McpResponse => r !== null);
       if (out.length === 0) {
         res.writeHead(202).end();
         return;
       }
-      json(res, 200, out);
+      const tooMany = out.some((r) => r.error?.code === -32000);
+      json(res, tooMany ? 429 : 200, out);
       return;
     }
 
@@ -201,7 +221,12 @@ export function createHttpServer(opts: HttpServerOptions = {}): HttpServerHandle
     }
 
     const msg = parsed as McpRequest;
-    const isNotification = msg.id === undefined || msg.id === null;
+    if (msg.id === null) {
+      // an explicit null id is not a notification: refuse it before any tool runs
+      json(res, 400, rpcError(-32600, 'invalid request: id must be a string or a number', null));
+      return;
+    }
+    const isNotification = msg.id === undefined;
     const result = await dispatch(msg);
     if (isNotification || result === null) {
       res.writeHead(202).end();

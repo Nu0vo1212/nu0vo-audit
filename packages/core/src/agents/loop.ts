@@ -40,8 +40,10 @@ export async function runAgentLoop(opts: {
   ];
 
   const total: Usage = { input: 0, output: 0, cachedInput: 0 };
+  const allowedTools = new Set(deps.tools.map((t) => t.name));
   let finalText = '';
   let steps = 0;
+  let finished = false;
 
   for (let step = 0; step < deps.maxSteps; step++) {
     if (opts.signal?.aborted) throw new Error('aborted');
@@ -84,23 +86,58 @@ export async function runAgentLoop(opts: {
 
     finalText = resp.content;
 
-    if (resp.toolCalls.length === 0) break;
+    if (resp.finishReason === 'length') {
+      // a cut-off answer is not an answer: JSON parses to nothing and "no
+      // findings" would be cached for a file nobody actually read to the end
+      deps.logger.log('model_truncated', {
+        agentId: deps.toolContext.agentId,
+        role: deps.toolContext.role,
+        model: deps.model,
+        step,
+      });
+      throw new Error(`model output truncated (finishReason=length) at step ${step}`);
+    }
+
+    if (resp.toolCalls.length === 0) {
+      finished = true;
+      break;
+    }
 
     messages.push({ role: 'assistant', content: resp.content, toolCalls: resp.toolCalls });
 
     for (const tc of resp.toolCalls) {
+      if (!allowedTools.has(tc.name)) {
+        deps.logger.log('tool_not_available', { agentId: deps.toolContext.agentId, tool: tc.name });
+        messages.push({
+          role: 'tool',
+          toolCallId: tc.id,
+          content: `ERROR: tool not available to this agent: ${tc.name}`,
+        });
+        continue;
+      }
       let args: Record<string, unknown> = {};
       try {
         const parsed = JSON.parse(tc.arguments || '{}');
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          args = parsed as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('arguments must be a JSON object');
         }
-      } catch {
-        args = {};
+        args = parsed as Record<string, unknown>;
+      } catch (e) {
+        // never run a tool on arguments the model did not actually send
+        messages.push({
+          role: 'tool',
+          toolCallId: tc.id,
+          content: `ERROR: invalid JSON arguments for ${tc.name}: ${(e as Error).message}`,
+        });
+        continue;
       }
       const out = await executeTool(tc.name, args, deps.toolContext);
       messages.push({ role: 'tool', toolCallId: tc.id, content: out });
     }
+  }
+
+  if (!finished) {
+    throw new Error(`agent stopped after ${steps} step(s) without a final answer`);
   }
 
   return { finalText, steps, usage: total };

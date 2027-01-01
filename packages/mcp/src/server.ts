@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { startAudit } from '../../core/src/audit.ts';
 import type { AuditRun } from '../../core/src/audit.ts';
 import type {
+  ApprovalRequest,
   AuditConfig,
   AuditScope,
   DecisionChoice,
@@ -88,6 +89,8 @@ export const TOOL_LIST = [
         reportDir: { type: 'string' },
         contextFile: { type: 'string', description: 'Context file (relative to root or absolute) delivered to prompts as fenced data' },
         maxContextBytes: { type: 'integer', description: 'Size cap for contextFile in bytes (default 1 MiB)' },
+        maxCommandOutputBytes: { type: 'integer', description: 'In-memory cap per command stream; the full output is written to .nu0vo/commands (default 64 KiB)' },
+        projectId: { type: 'string', description: 'Project id used to key the cache; defaults to a hash of the project root' },
         resume: { type: 'boolean', description: 'Reuse per-file records from earlier runs when the file hash still matches' },
         scope: {
           type: 'object',
@@ -288,16 +291,40 @@ function asScope(v: unknown): AuditScope | undefined {
   throw new Error('scope.mode must be one of: all, working, ref');
 }
 
-export class McpServer {
-  private audits = new Map<string, AuditRun>();
+const SLIM_FIELD = 400;
+
+/**
+ * A pending approval must stay answerable: the request id and its content hash
+ * are what approve/reject need, so the bulky payload fields are shortened
+ * instead of the whole answer being replaced by a truncation notice.
+ */
+function slimRequest(req: ApprovalRequest): ApprovalRequest {
+  const payload = req.payload as unknown as Record<string, unknown>;
+  const copy: Record<string, unknown> = { ...payload };
+  for (const key of ['oldContent', 'newContent', 'diff', 'replacement', 'content']) {
+    const v = copy[key];
+    if (typeof v === 'string' && v.length > SLIM_FIELD) {
+      copy[key] = `${v.slice(0, SLIM_FIELD)}… [${v.length - SLIM_FIELD} more chars; full text is in the approval report]`;
+    }
+  }
+  return { ...req, payload: copy as unknown as ApprovalRequest['payload'] };
+}
+
+export class McpServer {  private audits = new Map<string, AuditRun>();
   private protocolVersion = DEFAULT_PROTOCOL;
 
   async handle(msg: McpRequest): Promise<McpResponse | null> {
     if (!msg || typeof msg.method !== 'string') {
       return { jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32600, message: 'invalid request' } };
     }
+    if (msg.jsonrpc !== '2.0') {
+      return { jsonrpc: '2.0', id: msg.id ?? null, error: { code: -32600, message: 'jsonrpc must be "2.0"' } };
+    }
+    if (msg.id !== undefined && msg.id !== null && typeof msg.id !== 'string' && typeof msg.id !== 'number') {
+      return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'id must be a string or a number' } };
+    }
 
-    if (msg.method.startsWith('notifications/')) return null;
+    const isNotification = msg.id === undefined || msg.method.startsWith('notifications/');
 
     const id = msg.id ?? null;
 
@@ -317,16 +344,21 @@ export class McpServer {
           };
         }
         case 'ping':
-          return { jsonrpc: '2.0', id, result: {} };
+          return isNotification ? null : { jsonrpc: '2.0', id, result: {} };
         case 'tools/list':
-          return { jsonrpc: '2.0', id, result: { tools: TOOL_LIST } };
+          return isNotification ? null : { jsonrpc: '2.0', id, result: { tools: TOOL_LIST } };
         case 'tools/call': {
           const name = asString(msg.params?.name);
           const args = (msg.params?.arguments as Record<string, unknown> | undefined) ?? {};
           if (!name) {
             return { jsonrpc: '2.0', id, error: { code: -32602, message: 'missing tool name' } };
           }
-          return { jsonrpc: '2.0', id, result: await this.callTool(name, args) };
+          if (!TOOL_LIST.some((t) => t.name === name)) {
+            return { jsonrpc: '2.0', id, error: { code: -32602, message: `unknown tool: ${name}` } };
+          }
+          const result = await this.callTool(name, args);
+          // a notification is executed but never answered
+          return isNotification ? null : { jsonrpc: '2.0', id, result };
         }
         default:
           return { jsonrpc: '2.0', id, error: { code: -32601, message: `method not found: ${msg.method}` } };
@@ -397,6 +429,21 @@ export class McpServer {
     return undefined;
   }
 
+  /** Tool result: a payload with ok:false is an error for the caller as well. */
+  private toolResult(res: unknown) {
+    const failed = !!res && typeof res === 'object' && (res as { ok?: unknown }).ok === false;
+    return this.textResult(res, failed);
+  }
+
+  /** Optional integer argument: throws a readable error when it is out of range. */
+  private intArg(name: string, value: unknown, min: number, max: number): number | undefined {
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+      throw new Error(`${name} must be an integer between ${min} and ${max}`);
+    }
+    return value;
+  }
+
   private async callTool(name: string, args: Record<string, unknown>) {
     try {
       switch (name) {
@@ -407,25 +454,52 @@ export class McpServer {
           } catch (e) {
             return this.textResult({ ok: false, error: (e as Error).message }, true);
           }
+          const root = asString(args.root) ?? process.cwd();
+          if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+            return this.textResult({ ok: false, error: `root is not an existing directory: ${root}` }, true);
+          }
+          const providers = args.providers as Record<string, ProviderConfig> | undefined;
+          if (!providers || typeof providers !== 'object' || Object.keys(providers).length === 0) {
+            return this.textResult(
+              { ok: false, error: 'providers is required: at least one provider must be configured' },
+              true,
+            );
+          }
+          const providerNames = Object.keys(providers);
+          const models = args.models as Partial<Record<Role, ModelRef>> | undefined;
+          for (const [role, ref] of Object.entries(models ?? {})) {
+            const wanted = asString((ref as { provider?: unknown } | undefined)?.provider);
+            if (wanted && !providerNames.includes(wanted)) {
+              return this.textResult(
+                {
+                  ok: false,
+                  error: `models.${role}.provider "${wanted}" is not configured (providers: ${providerNames.join(', ')})`,
+                },
+                true,
+              );
+            }
+          }
           const config: AuditConfig = {
-            projectRoot: asString(args.root) ?? process.cwd(),
-            providers: args.providers as Record<string, ProviderConfig> | undefined,
-            models: args.models as Partial<Record<Role, ModelRef>> | undefined,
-            concurrency: typeof args.concurrency === 'number' ? args.concurrency : undefined,
-            tokenBudget: typeof args.tokenBudget === 'number' ? args.tokenBudget : undefined,
-            approvalTimeoutMs: typeof args.approvalTimeoutMs === 'number' ? args.approvalTimeoutMs : undefined,
-            maxStepsPerAgent: typeof args.maxStepsPerAgent === 'number' ? args.maxStepsPerAgent : undefined,
-            maxFixFindings: typeof args.maxFixFindings === 'number' ? args.maxFixFindings : undefined,
-            commandTimeoutMs: typeof args.commandTimeoutMs === 'number' ? args.commandTimeoutMs : undefined,
-            maxFileBytes: typeof args.maxFileBytes === 'number' ? args.maxFileBytes : undefined,
-            userDecisionLines: typeof args.userDecisionLines === 'number' ? args.userDecisionLines : undefined,
+            projectRoot: root,
+            providers,
+            models,
+            concurrency: this.intArg('concurrency', args.concurrency, 1, 64),
+            tokenBudget: this.intArg('tokenBudget', args.tokenBudget, 0, Number.MAX_SAFE_INTEGER),
+            approvalTimeoutMs: this.intArg('approvalTimeoutMs', args.approvalTimeoutMs, 1, 86_400_000),
+            maxStepsPerAgent: this.intArg('maxStepsPerAgent', args.maxStepsPerAgent, 1, 200),
+            maxFixFindings: this.intArg('maxFixFindings', args.maxFixFindings, 0, 1000),
+            commandTimeoutMs: this.intArg('commandTimeoutMs', args.commandTimeoutMs, 1, 3_600_000),
+            maxFileBytes: this.intArg('maxFileBytes', args.maxFileBytes, 1, 512 * 1024 * 1024),
+            userDecisionLines: this.intArg('userDecisionLines', args.userDecisionLines, 0, 100_000),
+            maxCommandOutputBytes: this.intArg('maxCommandOutputBytes', args.maxCommandOutputBytes, 1, 64 * 1024 * 1024),
+            projectId: asString(args.projectId),
             scrubEnv: typeof args.scrubEnv === 'boolean' ? args.scrubEnv : undefined,
             cacheDir: asString(args.cacheDir),
             logDir: asString(args.logDir),
             stateDir: asString(args.stateDir),
             reportDir: asString(args.reportDir),
             contextFile: asString(args.contextFile),
-            maxContextBytes: typeof args.maxContextBytes === 'number' ? args.maxContextBytes : undefined,
+            maxContextBytes: this.intArg('maxContextBytes', args.maxContextBytes, 1, 4 * 1024 * 1024),
             resume: typeof args.resume === 'boolean' ? args.resume : undefined,
             scope,
             include: asStringArray(args.include),
@@ -433,12 +507,16 @@ export class McpServer {
           };
           const run = startAudit(config);
           this.audits.set(run.id, run);
-          const waitMs = typeof args.waitMs === 'number' ? args.waitMs : 0;
+          const waitMs = this.intArg('waitMs', args.waitMs, 0, 3_600_000) ?? 0;
           if (waitMs > 0) {
+            let timer: NodeJS.Timeout | undefined;
             await Promise.race([
               run.done.then(() => undefined),
-              new Promise<void>((resolve) => setTimeout(resolve, waitMs)),
+              new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, waitMs);
+              }),
             ]);
+            if (timer) clearTimeout(timer);
           }
           return this.textResult({ auditId: run.id, state: run.currentState, status: run.snapshot() });
         }
@@ -462,10 +540,10 @@ export class McpServer {
           const auditId = asString(args.auditId);
           if (auditId) {
             const run = this.resolveAudit(auditId);
-            return this.textResult({ requests: run.listPending() });
+            return this.textResult({ requests: run.listPending().map(slimRequest) });
           }
           const all = [];
-          for (const run of this.audits.values()) all.push(...run.listPending());
+          for (const run of this.audits.values()) all.push(...run.listPending().map(slimRequest));
           return this.textResult({ requests: all });
         }
 
@@ -476,18 +554,18 @@ export class McpServer {
             return this.textResult({ ok: false, error: 'requestId and contentHash are required' }, true);
           }
           const run = this.findAuditByRequest(requestId);
-          if (!run) return this.textResult({ ok: false, error: 'unknown_request' });
+          if (!run) return this.textResult({ ok: false, error: 'unknown_request' }, true);
           const res = await run.approve(requestId, contentHash, 'main-agent', asString(args.note));
-          return this.textResult(res);
+          return this.toolResult(res);
         }
 
         case 'reject': {
           const requestId = asString(args.requestId);
           if (!requestId) return this.textResult({ ok: false, error: 'requestId is required' }, true);
           const run = this.findAuditByRequest(requestId);
-          if (!run) return this.textResult({ ok: false, error: 'unknown_request' });
+          if (!run) return this.textResult({ ok: false, error: 'unknown_request' }, true);
           const res = run.reject(requestId, asString(args.reason), 'main-agent');
-          return this.textResult(res);
+          return this.toolResult(res);
         }
 
         case 'list_decisions': {
@@ -512,18 +590,18 @@ export class McpServer {
             return this.textResult({ ok: false, error: 'choice must be apply, skip or custom' }, true);
           }
           const run = this.findAuditByDecision(decisionId);
-          if (!run) return this.textResult({ ok: false, error: 'unknown_decision' });
+          if (!run) return this.textResult({ ok: false, error: 'unknown_decision' }, true);
           const res = await run.decide(decisionId, choice as DecisionChoice, asString(args.note));
-          return this.textResult(res);
+          return this.toolResult(res);
         }
 
         case 'escalate_fix': {
           const requestId = asString(args.requestId);
           if (!requestId) return this.textResult({ ok: false, error: 'requestId is required' }, true);
           const run = this.findAuditByRequest(requestId);
-          if (!run) return this.textResult({ ok: false, error: 'unknown_request' });
+          if (!run) return this.textResult({ ok: false, error: 'unknown_request' }, true);
           const res = await run.escalateApproval(requestId, asString(args.note));
-          return this.textResult(res);
+          return this.toolResult(res);
         }
         case 'get_report': {
           const run = this.resolveAudit(args.auditId);
@@ -593,8 +671,8 @@ export class McpServer {
           const approvalId = asString(args.approvalId);
           if (!approvalId) return this.textResult({ ok: false, error: 'approvalId is required' }, true);
           const run = this.findAuditByApproval(approvalId);
-          if (!run) return this.textResult({ ok: false, error: 'unknown_approval' });
-          return this.textResult(run.revert(approvalId));
+          if (!run) return this.textResult({ ok: false, error: 'unknown_approval' }, true);
+          return this.toolResult(run.revert(approvalId));
         }
 
         case 'cancel_audit': {
@@ -617,8 +695,11 @@ export class McpServer {
           return this.textResult({ error: `unknown tool: ${name}` }, true);
       }
     } catch (e) {
-      process.stderr.write(`[nu0vo-audit-mcp] tool ${name} failed: ${(e as Error)?.message ?? String(e)}\n`);
-      return this.textResult({ error: 'internal error' }, true);
+      const message = (e as Error)?.message ?? String(e);
+      process.stderr.write(`[nu0vo-audit-mcp] tool ${name} failed: ${message}\n`);
+      // the message says what went wrong (unknown auditId, bad argument, ...);
+      // the stack stays in the log line above
+      return this.textResult({ error: message || 'internal error' }, true);
     }
   }
 

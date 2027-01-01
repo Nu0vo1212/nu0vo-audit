@@ -8,7 +8,7 @@ npm test            # node --test
 npm run build       # 编译到 dist/
 ```
 
-本次结果：**类型检查 0 错误 133 项测试通过 0 失败**（Windows 11 + Node 24.19.0）
+本次结果：**类型检查 0 错误 140 项测试通过 0 失败**（Windows 11 + Node 24.19.0）
 
 另用真实 OpenAI 兼容端点（`deepseek-v4.1-flash`）跑过一次完整流程：扫描 → 复核 → 4 次写入申请 → 主模型批准 → 应用 4 个发现全部 `fix-applied` 最终文件同时保留 4 个修复（见下文"真实端点验证"）
 
@@ -18,7 +18,7 @@ npm run build       # 编译到 dist/
 
 - `nu0vo-audit-mcp` bin 可执行（.cmd shim） `initialize` 握手返回正确 serverInfo
 - `tools/list` 返回 15 个工具 含 `revalidate` / `export_report` / `cancel_audit` / `list_decisions` / `decide_fix` / `escalate_fix`
-- `get_skill` 从安装目录读取 `SKILL.md`（2408 字符 `isError: false`）
+- `get_skill` 从安装目录读取 `SKILL.md`（与仓库 SKILL.md 同长 `isError: false`）
 - `import { startAudit, FakeProvider, fileHash } from 'nu0vo-audit'` 可导入
 - 用安装后的包跑完整假模型审计：批准写入后文件被修改 报告 `completed`
 
@@ -92,5 +92,5 @@ node examples/real-audit.ts
 
 - **性能未压测**：万级文件的大仓库没有压测；并发调度只在假模型下验证了逻辑
 - **限流退避未端到端**：`Backoff` 只有单元测试 没有在真实 429 响应下跑完一次审计
-- **脱敏覆盖有限**：只覆盖常见已知格式；高熵随机字符串检测未实现；脱敏的误报/漏报没有评估过
+- **脱敏覆盖有限**：只覆盖常见已知格式；高熵随机字符串按 24+ 字符 / 4.4 bit / 三类字符检测 但误报/漏报没有系统评估过
 - **符号链接测试会跳过**：在无法创建符号链接的环境（权限不足）提前返回 不报错

@@ -101,7 +101,7 @@
   </div>
 
   <div class="stats">
-    <div class="stat reveal" data-count="133"><div class="stat-value">133</div><div class="stat-label">自动化测试</div></div>
+    <div class="stat reveal" data-count="140"><div class="stat-value">140</div><div class="stat-label">自动化测试</div></div>
     <div class="stat reveal" data-count="15"><div class="stat-value">15</div><div class="stat-label">MCP 工具</div></div>
     <div class="stat reveal" data-count="4"><div class="stat-value">4</div><div class="stat-label">子模型工具</div></div>
     <div class="stat reveal" data-count="0"><div class="stat-value">0</div><div class="stat-label">运行时依赖</div></div>
@@ -112,7 +112,7 @@
     <div class="card reveal">
       <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
       <h4>角色与权限分离</h4>
-      <p>子模型只有 read_file、search、request_write_file、request_run_command 四个工具 没有任何审批能力 审批队列只在 core 与 MCP 层持有</p>
+      <p>子模型只有 read_file、search、request_write_file、request_patch_file、request_run_command 五个工具 没有任何审批能力 审批队列只在 core 与 MCP 层持有</p>
     </div>
     <div class="card reveal">
       <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></div>
@@ -168,7 +168,7 @@ npm run build                        # 编译到 dist/
 npm run typecheck                    # tsc --noEmit
 node --test                          # 运行测试（假模型，不联网）
 
-node packages/mcp/src/index.ts       # 直接以 TS 源码启动 MCP 服务</code></pre>
+node dist/mcp/src/index.js        # 启动 MCP 服务（先 npm run build）</code></pre>
   <pre><code class="language-powershell">npm pack                            # 自动执行 prepack 构建 dist/
 npm install -g .\nu0vo-audit-0.1.0.tgz</code></pre>
 
@@ -184,7 +184,7 @@ npm install -g .\nu0vo-audit-0.1.0.tgz</code></pre>
   <pre><code class="language-powershell">$env:NU0VO_BASE  = '&lt;openai-compatible-base-url&gt;'
 $env:NU0VO_KEY   = '&lt;key&gt;'
 $env:NU0VO_MODEL = 'deepseek-v4.1-flash'   # 可选
-node examples/real-audit.ts</code></pre>
+node examples/real-audit.ts          # 仅克隆仓库后可用 不在 npm 发布包内</code></pre>
 </section>
 
 <!-- ============ Quick start ============ -->
@@ -196,14 +196,14 @@ node examples/real-audit.ts</code></pre>
   "mcpServers": {
     "nu0vo-audit": {
       "command": "node",
-      "args": ["&lt;path-to&gt;/nu0vo-audit/packages/mcp/src/index.ts"]
+      "args": ["&lt;path-to&gt;/nu0vo-audit/dist/mcp/src/index.js"]
     }
   }
 }</code></pre>
 
   <h2>2. 主模型工作流</h2>
   <pre><code>start_audit({ root, providers, models, tokenBudget, concurrency })
-→ 轮询 get_status 直到 running / awaiting_approval / completed
+→ 轮询 get_status 直到 state 为 completed / failed / cancelled；state 为 awaiting_approval 时先处理审批
 → list_pending({ auditId })
 → 逐条读 payload 原文（完整 diff 或完整命令原文）→ approve({ requestId, contentHash }) 或 reject({ requestId, reason })
 → 重复直到 state === 'completed'
@@ -400,7 +400,10 @@ pending ──reject──► rejected                              approved
         <tr><td><code>approve</code></td><td>批准申请 必须原样回传<code>contentHash</code></td></tr>
         <tr><td><code>reject</code></td><td>拒绝申请 可附理由</td></tr>
         <tr><td><code>get_report</code></td><td>完整报告；<code>format: "markdown"</code> 渲染并写入报告目录</td></tr>
-        <tr><td><code>revalidate</code></td><td>复核已有发现 给出<code>confirmed</code> /<code>false-positive</code> /<code>fixed</code></td></tr>
+        <tr><td><code>list_decisions</code></td><td>需要项目所有者决定的改动（超过阈值的修改）列表 可按 <code>status</code> 过滤</td></tr>
+<tr><td><code>decide_fix</code></td><td>对决定项下结论：<code>apply</code> / <code>skip</code> / <code>custom</code>（附 <code>note</code> 让 fixer 重做）</td></tr>
+<tr><td><code>escalate_fix</code></td><td>把一条待审批申请升级为项目所有者决定</td></tr>
+<tr><td><code>revalidate</code></td><td>复核已有发现 给出<code>confirmed</code> /<code>false-positive</code> /<code>fixed</code></td></tr>
         <tr><td><code>export_report</code></td><td>报告写成 Markdown 或 JSON 返回路径与内容</td></tr>
         <tr><td><code>revert</code></td><td>撤销已应用的文件修改</td></tr>
         <tr><td><code>cancel_audit</code></td><td>取消审计：中止模型调用、拒绝待审批、标记<code>cancelled</code></td></tr>
@@ -438,6 +441,7 @@ pending ──reject──► rejected                              approved
         <tr><td><code>maxFileBytes</code></td><td><code>4 * 1024 * 1024</code></td><td>超过则跳过并标记<code>too-large</code>；低于上限但超过提示窗口（60k 字符）的文件按行分段审计 超长单行会被切片 行号自动换算</td></tr>
     <tr><td><code>maxCommandOutputBytes</code></td><td><code>64 * 1024</code></td><td>单个命令流留在内存里的预算 完整输出总是落到 <code>.nu0vo/commands/&lt;id&gt;.stdout.log</code> 与 <code>.stderr.log</code></td></tr>
         <tr><td><code>commandTimeoutMs</code></td><td><code>120000</code></td><td>命令执行超时</td></tr>
+        <tr><td><code>maxContextBytes</code></td><td><code>1 MiB</code></td><td><code>contextFile</code> 的大小上限 超出直接报错</td></tr>
         <tr><td><code>scrubEnv</code></td><td><code>true</code></td><td>子进程剔除<code>*_KEY/*_TOKEN/*_SECRET/*_PASSWORD</code> 等环境变量</td></tr>
         <tr><td><code>include</code> /<code>exclude</code></td><td><code>['**/*']</code> / 默认排除<code>node_modules</code>、<code>.git</code>、<code>.nu0vo</code>、<code>dist</code>、<code>build</code>、<code>coverage</code></td><td>文件筛选 glob</td></tr>
         <tr><td><code>cacheDir</code></td><td><code>&lt;root&gt;/.nu0vo/cache</code></td><td>结果缓存目录</td></tr>
@@ -599,7 +603,7 @@ audit.exportJson()       // → { path: "&lt;root&gt;/.nu0vo/reports/&lt;auditId
   <pre><code class="language-powershell">npm run typecheck   # tsc --noEmit
 npm test            # node --test</code></pre>
 
-  <p>本次结果：<strong>类型检查 0 错误 133 项测试通过 0 失败</strong>（Windows 11 + Node 24.19.0） CI（<code>.github/workflows/ci.yml</code>）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令</p>
+  <p>本次结果：<strong>类型检查 0 错误 140 项测试通过 0 失败</strong>（Windows 11 + Node 24.19.0） CI（<code>.github/workflows/ci.yml</code>）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令</p>
 
   <h2>覆盖</h2>
   <ul>

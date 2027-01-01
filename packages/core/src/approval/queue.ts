@@ -9,6 +9,7 @@ import type {
 import { contentHashFor } from './hash.ts';
 import type { ApplyOutcome } from './apply.ts';
 import type { AuditLogger } from '../logger.ts';
+import { redact } from '../sandbox/redact.ts';
 
 export type ApproveResult =
   | { ok: true; status: 'applied' | 'approved' }
@@ -36,8 +37,22 @@ export interface ApprovalQueueOptions {
   apply: ApplyFn;
 }
 
-export class ApprovalQueue {
-  auditId: string;
+/** Loggable shape of an approval payload: what it targets, not what it carries. */
+function payloadSummary(payload: ApprovalPayload): Record<string, unknown> {
+  if (payload.kind === 'write_file') {
+    return {
+      kind: payload.kind,
+      path: payload.path,
+      newChars: payload.newContent.length,
+      newLines: payload.newContent.split('\n').length,
+      // the diff is what the owner reviews; keep it, but masked and bounded
+      diff: redact(payload.diff ?? '').text.slice(0, 8000),
+    };
+  }
+  return { kind: payload.kind, cwd: payload.cwd, command: payload.command, timeoutMs: payload.timeoutMs };
+}
+
+export class ApprovalQueue {  auditId: string;
   logger: AuditLogger;
   timeoutMs: number;
   private applyFn: ApplyFn;
@@ -94,7 +109,9 @@ export class ApprovalQueue {
       role: input.role,
       findingId: input.findingId,
       contentHash: request.contentHash,
-      payload: input.payload,
+      // the log is a file on disk: record the shape of the payload, not the
+      // file content it carries (that may hold secrets the model never saw)
+      payload: payloadSummary(input.payload),
       reason: input.reason,
     });
 
@@ -219,7 +236,7 @@ export class ApprovalQueue {
   reject(id: string, reason?: string, by?: string): RejectResult {
     const req = this.requests.get(id);
     if (!req) return { ok: false, error: 'unknown_request' };
-    if (req.status !== 'pending') return { ok: false, error: 'not_pending', status: req.status };
+    if (req.status !== 'pending' || this.deciding.has(id)) return { ok: false, error: 'not_pending', status: req.status };
     if (Date.now() >= req.expiresAt) {
       this.expire(id);
       return { ok: false, error: 'expired', status: 'expired' };

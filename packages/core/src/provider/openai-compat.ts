@@ -68,7 +68,12 @@ export function createOpenAICompatProvider(name: string, cfg: ProviderConfig): P
 
       const data = (await res.json()) as any;
       const choice = data.choices?.[0];
-      const message = choice?.message ?? {};
+      if (!choice) {
+        // a 200 with an error envelope or an empty choices array is a provider failure
+        const detail = data?.error?.message ?? data?.message ?? JSON.stringify(data).slice(0, 300);
+        throw new ProviderError('openai-compat returned no choices: ' + detail, 200);
+      }
+      const message = choice.message ?? {};
       const toolCalls: ToolCall[] = [];
       for (const tc of message.tool_calls ?? []) {
         toolCalls.push({

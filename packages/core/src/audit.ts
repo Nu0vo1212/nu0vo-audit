@@ -35,7 +35,7 @@ import { TOOL_SCHEMAS, type ProposalGateResult, type WriteProposal } from './too
 import { runScout, runReviewer, runFixer, type AgentRuntime } from './agents/roles.ts';
 import { buildFixWindow, MAX_PROMPT_CHARS, PROMPT_VERSION } from './agents/prompts.ts';
 import { canonicalJson, fileHash, sha256 } from './approval/hash.ts';
-import { globMatch, isDenied, redact } from './sandbox/redact.ts';
+import { globMatch, isDenied, redact, type RedactedText } from './sandbox/redact.ts';
 import { openVerifiedSync, PathEscapeError, toPosix } from './sandbox/path.ts';
 import { assignFindingIds, mergeFindingState } from './findings/id.ts';
 import { loadProjectId, StateStore, type RecordStage, type RevalidateCacheEntry } from './state/records.ts';
@@ -89,6 +89,8 @@ export interface FileChunk {
   text: string;
   /** Number of lines that precede this chunk (0-based). */
   lineOffset: number;
+  /** How many lines this chunk covers (a sliced long line counts once). */
+  lines: number;
   /** 1-based index of this chunk. */
   index: number;
   total: number;
@@ -102,8 +104,9 @@ export interface FileChunk {
  * silently. Small files come back as a single chunk with no label.
  */
 export function chunkFile(content: string, maxChars = CHUNK_CHARS): FileChunk[] {
-  if (content.length <= MAX_PROMPT_CHARS) {
-    return [{ text: content, lineOffset: 0, index: 1, total: 1 }];
+  const singleLimit = maxChars === CHUNK_CHARS ? MAX_PROMPT_CHARS : maxChars;
+  if (content.length <= singleLimit) {
+    return [{ text: content, lineOffset: 0, lines: Math.max(1, content.split('\n').length), index: 1, total: 1 }];
   }
   const lines = content.split('\n');
   const parts: { text: string; lineOffset: number; lines: number }[] = [];
@@ -136,10 +139,21 @@ export function chunkFile(content: string, maxChars = CHUNK_CHARS): FileChunk[] 
   return parts.map((p, i) => ({
     text: p.text,
     lineOffset: p.lineOffset,
+    lines: p.lines,
     index: i + 1,
     total: parts.length,
     label: `part ${i + 1}/${parts.length}, lines ${p.lineOffset + 1}-${p.lineOffset + p.lines}`,
   }));
+}
+
+/** Cap on the skipped/covered lists returned with a findings page. */
+const SKIPPED_PAGE = 200;
+const COVERED_PAGE = 1000;
+
+/** Integer knob with a floor; anything that is not a finite number falls back. */
+function intAtLeast(value: number | undefined, fallback: number, min: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.floor(value));
 }
 
 export class AuditRun {
@@ -170,6 +184,8 @@ export class AuditRun {
   private include: string[];
   private exclude: string[];
   private maxFileBytes: number;
+  /** Last dependency graph built by run(); revalidate uses it for neighbour context. */
+  private lastGraph?: DepGraph;
   private maxFixFindings: number;
   /** Changed lines above which a fix goes to the project owner for a decision. */
   private userDecisionLines: number;
@@ -230,13 +246,13 @@ export class AuditRun {
       logger: this.logger,
       scrubEnv: config.scrubEnv ?? true,
       commandTimeoutMs: config.commandTimeoutMs ?? 120_000,
-      commandOutputCapBytes: config.maxCommandOutputBytes,
+      commandOutputCapBytes: config.maxCommandOutputBytes === undefined ? undefined : intAtLeast(config.maxCommandOutputBytes, 64 * 1024, 1),
       commandLogDir: path.join(this.root, '.nu0vo', 'commands'),
     });
     this.queue = new ApprovalQueue({
       auditId: this.id,
       logger: this.logger,
-      timeoutMs: config.approvalTimeoutMs ?? 300_000,
+      timeoutMs: intAtLeast(config.approvalTimeoutMs, 300_000, 1),
       apply: (req) => this.applier.apply(req),
     });
 
@@ -256,9 +272,11 @@ export class AuditRun {
 
     this.include = config.include ?? ['**/*'];
     this.exclude = config.exclude ?? DEFAULT_EXCLUDE;
-    this.maxFileBytes = config.maxFileBytes ?? 4 * 1024 * 1024;
-    this.maxFixFindings = config.maxFixFindings ?? 10;
-    this.userDecisionLines = config.userDecisionLines ?? 40;
+    // every numeric knob is clamped: a negative or zero value must not turn
+    // into "fix everything", "expire at once" or "timeout immediately"
+    this.maxFileBytes = intAtLeast(config.maxFileBytes, 4 * 1024 * 1024, 1);
+    this.maxFixFindings = intAtLeast(config.maxFixFindings, 10, 0);
+    this.userDecisionLines = intAtLeast(config.userDecisionLines, 40, 0);
 
     this.semaphore = new Semaphore(config.concurrency ?? 4);
     this.backoff = new Backoff();
@@ -274,8 +292,8 @@ export class AuditRun {
       providers,
       models: this.models,
       tools: TOOL_SCHEMAS as ToolSchema[],
-      maxSteps: config.maxStepsPerAgent ?? 20,
-      commandTimeoutMs: config.commandTimeoutMs ?? 120_000,
+      maxSteps: intAtLeast(config.maxStepsPerAgent, 20, 1),
+      commandTimeoutMs: intAtLeast(config.commandTimeoutMs, 120_000, 1),
       signal: this.abort.signal,
       repoContext: this.repoContext,
       onUsage: (u) => {
@@ -324,6 +342,7 @@ export class AuditRun {
     if (this.config.resume) this.loadResume(files);
     this.persistRun();
     const graph = buildDeps(this.root, files);
+    this.lastGraph = graph;
     const scored = scoreFiles(this.root, files, graph);
 
     // Phase 1: scout every candidate file concurrently.
@@ -345,6 +364,8 @@ export class AuditRun {
     const fixTargets = this.findings
       .filter(
         (f) =>
+          // only reviewer-confirmed findings: scout output alone is a lead, not a verdict
+          f.role === 'reviewer' &&
           f.status === 'open' &&
           (f.severity === 'critical' || f.severity === 'high' || f.severity === 'medium'),
       )
@@ -486,11 +507,18 @@ export class AuditRun {
         rel.startsWith('../') ||
         rel.includes('/../') ||
         rel.endsWith('/..');
-      f.file = escapes ? fallbackFile : rel;
+      // a model may point at generated or private trees; treat those as the scanned file
+      const privateTree = /^(?:node_modules|\.git|\.nu0vo|dist|build|coverage)\//.test(rel);
+      f.file = escapes || privateTree ? fallbackFile : rel;
       if (f.fileHash === undefined) f.fileHash = this.hashOfFile(f.file);
       out.push(f);
     }
     return assignFindingIds(out, this.projectId);
+  }
+
+  /** Hash of the context file (empty when none) — part of every resume/cache decision. */
+  private contextHash(): string {
+    return sha256(this.repoContext ?? '');
   }
 
   /** Persist what we know about one file (findings + append-only history). */
@@ -513,6 +541,8 @@ export class AuditRun {
         file,
         fileHash: hash,
         stage,
+        promptVersion: PROMPT_VERSION,
+        contextHash: this.contextHash(),
         scoutModel: this.models.scout.model,
         reviewerModel: stage === 'reviewed' ? this.models.reviewer.model : prev?.reviewerModel,
         updatedAt: now,
@@ -547,10 +577,14 @@ export class AuditRun {
       if (!rec) continue;
       const hash = this.hashOfFile(file);
       if (!hash || rec.fileHash !== hash) continue;
+      // records from another prompt version or context file are stale by definition
+      if (rec.promptVersion !== PROMPT_VERSION) continue;
+      if ((rec.contextHash ?? '') !== this.contextHash()) continue;
 
       const modelsChanged =
         rec.scoutModel !== scoutModel || (rec.stage === 'reviewed' && rec.reviewerModel !== reviewerModel);
-      const findings = (rec.findings ?? []).map((f) => ({ ...f }));
+      // a finding already marked fixed must not come back as open on resume
+      const findings = (rec.findings ?? []).filter((f) => f.verdict !== 'fixed').map((f) => ({ ...f }));
       const note = modelsChanged ? 'resumed (models changed)' : 'resumed';
       const historyEntry = (role: Role, model: string) => ({
         at: Date.now(),
@@ -639,8 +673,9 @@ export class AuditRun {
     }
   }
 
-  private readFileForModel(file: string): string | null {
-    if (isDenied(file)) {
+  /** Redacted text plus the map that puts the masked secrets back on write-back. */
+  private readFileForModelRaw(file: string): RedactedText | null {
+    if (isDenied(file, this.root)) {
       this.addSkipped({ file, reason: 'ignored', detail: 'protected' });
       return null;
     }
@@ -663,6 +698,8 @@ export class AuditRun {
     } catch (e) {
       if (e instanceof PathEscapeError) {
         this.addSkipped({ file, reason: 'ignored', detail: 'path changed while opening' });
+      } else {
+        this.addSkipped({ file, reason: 'error', detail: (e as Error).message });
       }
       return null;
     }
@@ -672,7 +709,11 @@ export class AuditRun {
     }
     const red = redact(buf.toString('utf8'));
     if (red.hits.length > 0) this.logger.log('redaction', { file, hits: red.hits });
-    return red.text;
+    return red;
+  }
+
+  private readFileForModel(file: string): string | null {
+    return this.readFileForModelRaw(file)?.text ?? null;
   }
 
   private relatedHashes(file: string, graph: DepGraph): Record<string, string> {
@@ -750,7 +791,8 @@ export class AuditRun {
           this.budget.release(500);
         }
       }
-      if (budgetHit && collected.length === 0) return;
+      // a partial pass is not a result: no cache entry, no covered mark
+      if (budgetHit) return;
       const found = this.normalizeFindings(collected, file);
       this.covered.push(file);
       for (const f of found) this.addFinding(f);
@@ -810,9 +852,8 @@ export class AuditRun {
     const content = this.readFileForModel(file);
     if (content === null) return;
 
-    const findingsHash = sha256(
-      JSON.stringify(scoutFindings.map((f) => [f.line ?? 0, f.category, f.title, f.severity])),
-    );
+    // hash exactly what the reviewer is shown, not a summary of it
+    const findingsHash = sha256(canonicalJson(scoutFindings));
     const key = this.cacheKeyFor('reviewer', file, graph, findingsHash);
     const cached = this.cache.get(key);
     if (cached) {
@@ -840,8 +881,9 @@ export class AuditRun {
         if (this.cancelled) return;
         // Findings are reviewed against the chunk that contains their line;
         // findings without a line go with the first chunk.
-        const nextChunk = chunks[chunk.index];
-        const chunkEnd = nextChunk ? nextChunk.lineOffset : Number.POSITIVE_INFINITY;
+        // Slices of one over-long line share the same lineOffset, so the end of
+        // a chunk comes from its own line count, not from the next chunk.
+        const chunkEnd = chunk.lineOffset + chunk.lines;
         const chunkFindings = chunks.length === 1
           ? scoutFindings
           : scoutFindings.filter((f) =>
@@ -873,7 +915,7 @@ export class AuditRun {
           this.budget.release(500);
         }
       }
-      if (budgetHit && collected.length === 0) return;
+      if (budgetHit) return;
       const confirmed = this.normalizeFindings(collected, file);
       this.replaceFindings(file, confirmed);
       this.cache.set(key, {
@@ -902,8 +944,9 @@ export class AuditRun {
 
   private async fixFinding(finding: Finding): Promise<void> {
     if (this.cancelled) return;
-    const content = this.readFileForModel(finding.file);
-    if (content === null) return;
+    const red = this.readFileForModelRaw(finding.file);
+    if (red === null) return;
+    const content = red.text;
     // Files past the prompt window are fixed through a line window: the fixer
     // sees the lines around the finding and proposes a line-range patch, so the
     // whole file never has to fit in one prompt.
@@ -931,6 +974,7 @@ export class AuditRun {
         expectedFileHash: baseHash,
         proposalGate: (p) => this.routeProposal(finding, p),
         window,
+        restore: red.restore,
       });
     } catch (e) {
       if (this.cancelled) return;
@@ -945,8 +989,18 @@ export class AuditRun {
 
     const reqs = this.queue.all().filter((r) => r.findingId === finding.id);
     const pendingDecision = this.decisions.some((d) => d.findingId === finding.id && d.status === 'pending');
-    if (reqs.some((r) => r.status === 'applied')) finding.status = 'fix-applied';
+    // only a write to this very file means the finding was fixed; a command or a
+    // change to another file does not
+    const fixedByWrite = reqs.some(
+      (r) =>
+        r.status === 'applied' &&
+        r.kind === 'write_file' &&
+        (r.payload as { path?: string }).path === finding.file,
+    );
+    const pendingApproval = reqs.some((r) => r.status === 'pending');
+    if (fixedByWrite) finding.status = 'fix-applied';
     else if (pendingDecision) finding.status = 'needs-user';
+    else if (pendingApproval) finding.status = 'fix-proposed';
     else if (reqs.length > 0) finding.status = 'fix-rejected';
     else if (finding.status !== 'needs-user') finding.status = 'open';
   }
@@ -987,6 +1041,7 @@ export class AuditRun {
         falsePositive: this.findings.filter((f) => f.verdict === 'false-positive').length,
         fixed: this.findings.filter((f) => f.verdict === 'fixed').length,
       },
+      ...(this.error ? { error: this.error } : {}),
     };
   }
 
@@ -1007,6 +1062,13 @@ export class AuditRun {
     if (res.ok) {
       this.queue.markReverted(approvalId);
       const req = this.queue.get(approvalId);
+      // a decision that pointed at this approval is no longer applied
+      for (const d of this.decisions) {
+        if (d.approvalId === approvalId && (d.status === 'applied' || d.status === 'custom')) {
+          d.status = 'reverted';
+          d.result = 'reverted by the main agent';
+        }
+      }
       if (req?.findingId) {
         const f = this.findings.find((x) => x.id === req.findingId);
         if (f && f.status === 'fix-applied') f.status = 'open';
@@ -1138,8 +1200,9 @@ export class AuditRun {
     if (choice !== 'custom') return { ok: false, error: 'invalid_choice' };
     if (!note || !note.trim()) return { ok: false, error: 'note_required' };
     if (!finding) return { ok: false, error: 'unknown_finding' };
-    const content = this.readFileForModel(finding.file);
-    if (content === null) return { ok: false, error: 'file_unreadable' };
+    const red = this.readFileForModelRaw(finding.file);
+    if (red === null) return { ok: false, error: 'file_unreadable' };
+    const content = red.text;
     if (!this.budget.canSpend(500)) {
       this.addSkipped({ file: finding.file, reason: 'budget', detail: 'fixer (user note)' });
       return { ok: false, error: 'budget_exhausted' };
@@ -1161,6 +1224,7 @@ export class AuditRun {
         note,
         proposalGate: (p) => this.routeUserNoteProposal(finding, p, note),
         window: content.length > MAX_PROMPT_CHARS ? buildFixWindow(content, finding.line) : undefined,
+        restore: red.restore,
       });
     } catch (e) {
       if (e instanceof BudgetExhaustedError) {
@@ -1172,7 +1236,15 @@ export class AuditRun {
       this.budget.release(500);
     }
 
-    const applied = this.queue.all().some((r) => r.findingId === finding.id && r.status === 'applied');
+    const applied = this.queue
+      .all()
+      .some(
+        (r) =>
+          r.findingId === finding.id &&
+          r.status === 'applied' &&
+          r.kind === 'write_file' &&
+          (r.payload as { path?: string }).path === finding.file,
+      );
     const pending = this.decisions.some((d) => d.findingId === finding.id && d.status === 'pending');
     if (applied) finding.status = 'fix-applied';
     else if (pending) finding.status = 'needs-user';
@@ -1310,10 +1382,7 @@ export class AuditRun {
         }
         this.budget.reserve(500);
         try {
-          const recheck = this.normalizeFindings(
-            await runReviewer(this.runtime, `revalidate_${file}`, file, list, content),
-            file,
-          );
+          const recheck = await this.recheckFile(file, list, content, this.lastGraph);
           results = this.buildRevalidateResults(list, recheck, currentHash);
           this.stateStore.writeRevalidate({
             key,
@@ -1378,13 +1447,56 @@ export class AuditRun {
     return { checked: targets.length, confirmed, falsePositive, fixed, cached, errors };
   }
 
+  /**
+   * Reviewer pass for revalidation. Big files go through the same line chunks
+   * as the normal review, so a finding past the prompt window is judged on the
+   * text it actually lives in instead of being cut off.
+   */
+  private async recheckFile(file: string, list: Finding[], content: string, graph?: DepGraph): Promise<Finding[]> {
+    const chunks = chunkFile(content);
+    if (chunks.length === 1) {
+      return this.normalizeFindings(await runReviewer(this.runtime, `revalidate_${file}`, file, list, content), file);
+    }
+    const collected: Finding[] = [];
+    for (const chunk of chunks) {
+      if (this.cancelled) break;
+      const chunkEnd = chunk.lineOffset + chunk.lines;
+      const subset = list.filter((f) =>
+        f.line === undefined ? chunk.index === 1 : f.line > chunk.lineOffset && f.line <= chunkEnd,
+      );
+      if (subset.length === 0) continue;
+      if (!this.budget.canSpend(500)) throw new BudgetExhaustedError();
+      this.budget.reserve(500);
+      try {
+        const raw = await runReviewer(
+          this.runtime,
+          `revalidate_${file}#${chunk.index}`,
+          file,
+          subset,
+          chunk.text,
+          chunk.label,
+          graph ? this.contextFor(file, content, graph) : undefined,
+        );
+        for (const f of raw) {
+          if (f.line !== undefined) f.line += chunk.lineOffset;
+          if (f.endLine !== undefined) f.endLine += chunk.lineOffset;
+          collected.push(f);
+        }
+      } finally {
+        this.budget.release(500);
+      }
+    }
+    return this.normalizeFindings(collected, file);
+  }
   /** Cache key for one revalidation pass: everything the reviewer sees. */
   private revalidateKey(file: string, list: Finding[], currentHash: string): string {
     return sha256(
       canonicalJson({
         promptVersion: PROMPT_VERSION,
         projectId: this.projectId,
+        provider: this.models.reviewer.provider,
         model: this.models.reviewer.model,
+        contextHash: this.contextHash(),
         file,
         fileHash: currentHash,
         findings: list.map((f) => ({
@@ -1487,7 +1599,16 @@ export class AuditRun {
     status?: Finding['status'];
     limit?: number;
     offset?: number;
-  }): { findings: Finding[]; skipped: SkipEntry[]; covered: string[]; total: number; offset: number; limit: number } {
+  }): {
+    findings: Finding[];
+    skipped: SkipEntry[];
+    covered: string[];
+    skippedTotal: number;
+    coveredTotal: number;
+    total: number;
+    offset: number;
+    limit: number;
+  } {
     let out = this.findings;
     if (filter?.severity && filter.severity.length > 0) {
       out = out.filter((f) => filter.severity!.includes(f.severity));
@@ -1502,7 +1623,19 @@ export class AuditRun {
     const offset = Math.max(0, Math.floor(Number(filter?.offset ?? 0)) || 0);
     const limit = Math.max(1, Math.floor(Number(filter?.limit ?? 200)) || 200);
     const page = out.slice(offset, offset + limit);
-    return { findings: page, skipped: this.skipped, covered: this.covered, total, offset, limit };
+    // skipped/covered ride on the first page only and stay bounded, so a page
+    // of one finding cannot grow into a multi-megabyte answer
+    const withLists = offset === 0;
+    return {
+      findings: page,
+      skipped: withLists ? this.skipped.slice(0, SKIPPED_PAGE) : [],
+      covered: withLists ? this.covered.slice(0, COVERED_PAGE) : [],
+      skippedTotal: this.skipped.length,
+      coveredTotal: this.covered.length,
+      total,
+      offset,
+      limit,
+    };
   }
 
   buildReport(): AuditReport {
