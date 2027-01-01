@@ -1,20 +1,5 @@
 # Changelog
 
-## 0.1.2 — 2027-01-01
-
-Limits round: the caps that were hard limits are now larger, configurable, or spill to disk.
-
-- `core`: `maxFileBytes` default raised from 512 KiB to 4 MiB — everything under it is audited in line chunks (and fixed through the line window), so the `too-large` skip now only hits very large files. `chunkFile` also slices a single line longer than the window (minified bundles) instead of emitting an oversized chunk; every slice reports the same line number.
-- `core`: command output — `maxCommandOutputBytes` (default 64 KiB, head half + tail half) is the in-memory budget; the full streams are always written to `<root>/.nu0vo/commands/<requestId>.stdout.log` and `.stderr.log`, the omission marker names the path, `RunResult` / `ApplyOutcome.applied` carry `stdoutLog` / `stderrLog`, and the tool result tells the sub-agent where to read the rest (16 KB per stream inline).
-- `core`: `maxStepsPerAgent` default raised from 12 to 20.
-## 0.1.1 — 2027-01-01
-
-Documentation release: the code is identical to 0.1.0, the published README and metadata are not.
-
-- README and the docs site lead with `npm install -g nu0vo-audit` and `npm install nu0vo-audit`, noting that 0.1.0 is already on npm; local tarball install moved to a fallback note.
-- Chinese copy across README, SKILL.md, docs/TESTING.md and docs/index.html uses spaces instead of Chinese commas and periods (code blocks and inline code untouched).
-- Protocol badge and docs hero line mention HTTP/SSE alongside stdio.
-
 ## 0.1.0 — 2026-12-30
 
 First release. Licensed under Apache-2.0.
@@ -37,3 +22,7 @@ First release. Licensed under Apache-2.0.
 - `mcp`: `list_decisions`, `decide_fix`, `escalate_fix`; `get_findings` accepts `limit` / `offset`; `start_audit` accepts `userDecisionLines`; responses above 400,000 characters are replaced by a notice (reports return the on-disk path plus a summary).
 - `mcp`: stdio MCP server with `start_audit`, `get_status`, `get_findings`, `list_pending`, `approve`, `reject`, plus `get_report` (json / markdown), `revalidate`, `export_report`, `revert`, `cancel_audit`, `get_skill`; `start_audit` accepts `scope`, `resume`, `contextFile`, `maxContextBytes`, `stateDir`, `reportDir`; status reports verdict counts and pending decisions.
 - Zero runtime dependencies; runs on Node ≥ 22.18 via native TypeScript type stripping.
+- `core`: `maxFileBytes` default raised from 512 KiB to 4 MiB — everything under it is audited in line chunks (and fixed through the line window); `chunkFile` slices a single line longer than the window instead of emitting an oversized chunk.
+- `core`: command output — `maxCommandOutputBytes` (default 64 KiB in memory) is configurable; the full streams are always written to `<root>/.nu0vo/commands/<requestId>.stdout.log` and `.stderr.log`, the omission marker names the path and the tool result points the sub-agent at the file.
+- `core`: `maxStepsPerAgent` default raised from 12 to 20.
+- Docs: README and the docs site lead with `npm install -g nu0vo-audit`; Chinese copy uses spaces instead of commas and periods; the protocol badge mentions HTTP/SSE alongside stdio.

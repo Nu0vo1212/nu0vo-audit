@@ -29,7 +29,7 @@ export interface McpResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
-const SERVER_INFO = { name: 'nu0vo-audit-mcp', version: '0.1.2' };
+const SERVER_INFO = { name: 'nu0vo-audit-mcp', version: '0.1.0' };
 const DEFAULT_PROTOCOL = '2024-11-05';
 /** Characters a single response may carry before it is replaced by a notice. */
 const MAX_RESPONSE_CHARS = (() => {

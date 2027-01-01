@@ -5,7 +5,7 @@
 </div>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.2-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.1.0-blue" alt="Version">
   <img src="https://img.shields.io/badge/node-%3E%3D22.18-brightgreen" alt="Node">
   <img src="https://img.shields.io/badge/protocol-MCP%20stdio%20%2B%20HTTP-orange" alt="Protocol">
   <img src="https://img.shields.io/badge/tests-129%20passing-success" alt="Tests">
@@ -133,7 +133,7 @@ pending ──reject──► rejected                              approved
 
 ### 方式一：npm 包
 
-已发布到 npm 版本 `0.1.2`：
+已发布到 npm 版本 `0.1.0`：
 
 ```powershell
 npm install -g nu0vo-audit          # 全局安装 提供 nu0vo-audit-mcp 命令
@@ -146,7 +146,7 @@ nu0vo-audit-mcp                     # 启动 MCP 服务（stdio）
 import { startAudit } from 'nu0vo-audit';
 ```
 
-离线环境或自建产物时先 `npm pack`（自动执行 `prepack` 构建 `dist/`）再 `npm install -g .\nu0vo-audit-0.1.2.tgz`
+离线环境或自建产物时先 `npm pack`（自动执行 `prepack` 构建 `dist/`）再 `npm install -g .\nu0vo-audit-0.1.0.tgz`
 
 > npm 包发布的是编译后的 `dist/*.js` Node 的类型剥离不会作用于 `node_modules` 所以直接发布 `.ts` 源码在安装后无法运行
 
