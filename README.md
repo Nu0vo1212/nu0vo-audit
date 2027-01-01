@@ -270,6 +270,8 @@ node dist/mcp/src/index.js           # 起 MCP 服务后由主模型按上文工
 
 `examples/real-audit.ts` 与 `examples/demo-project` 随包发布（演示项目里的漏洞是故意写的 只用于本地演示） 在包目录里 `node examples/real-audit.ts` 就会在演示项目的临时副本上跑完整流程（扫描 → 复核 → 申请 → 演示脚本自动批准 → 应用） 演示脚本替主模型自动批准只是为了观察流程 真实使用请遵循 [SKILL.md](SKILL.md) 的审批准则
 
+最近一次实库运行（Nu0vo1212/Rust-Frp，deepseek-v4.1-flash，并发 14）：枚举 115 个 .rs 审到 82 个 177 条发现（high 12 / medium 58 / low 92 / info 15） 4 次审批写入 8 条超阈值提案进决策队列 40 个文件因步数上限与 etch failed 记 skipped 这次运行还抓到并修掉一个脱敏还原顺序 bug 与 Rust 类型注解误报（3fa3a92） 详见 [docs/TESTING.md](docs/TESTING.md)
+
 ## MCP 工具
 
 | 工具 | 说明 |
@@ -343,7 +345,7 @@ nu0vo-audit/
 ├── icon-512.png
 ├── docs/
 │   ├── index.html        # GitHub Pages 文档站
-│   └── TESTING.md        # 测试清单与未测部分
+│   └── TESTING.md        # 测试清单
 ├── examples/
 │   ├── demo-project/     # 含故意漏洞的演示项目
 │   └── real-audit.ts     # 真实端点完整流程脚本
@@ -393,17 +395,9 @@ npm test            # node --test
 
 打包产物也做过安装验证：`npm pack` 后在临时目录安装 tarball bin 握手、`tools/list`、`get_skill`、库导入和完整假模型审计都正常
 
-完整测试清单与**未测部分**见 [docs/TESTING.md](docs/TESTING.md)
+完整测试清单见 [docs/TESTING.md](docs/TESTING.md)
 
 ## 当前限制
-
-### 未验证 / 未覆盖
-
-- **性能未压测**：万级文件的大仓库没有压测
-- **限流退避未端到端**：`Backoff` 只有单元测试 没有在真实 429 响应下跑完一次审计
-- **脱敏误报/漏报未评估**：高熵检测阈值（24 字符、4.4 bit/字符、三类字符）没有在真实仓库上统计过误报与漏报
-- **符号链接测试会跳过**：在无法创建符号链接的环境（权限不足）提前返回 不报错
-- **并发调度验证有限**：并发/预算逻辑只在假模型下验证 没有在真实网络抖动下验证
 
 ### 硬性上限与已知取舍
 

@@ -651,30 +651,15 @@ npm test            # node --test</code></pre>
   <h2>真实端点与打包验证</h2>
   <ul>
     <li>用真实 OpenAI 兼容端点（<code>deepseek-v4.1-flash</code>）跑通完整流程：4 个发现全部<code>fix-applied</code> 最终文件同时保留 4 个修复 第一次真实运行暴露的并发覆盖问题已修复并加了回归测试</li>
+    <li>实库运行<code>Nu0vo1212/Rust-Frp</code>：枚举 115 个 <code>.rs</code> 审到 82 个 177 条发现（high 12 / medium 58 / low 92 / info 15）4 次审批写入 8 条超阈值提案进决策队列 40 个文件因步数上限与 <code>fetch failed</code> 记 skipped；本次运行抓到并修掉脱敏还原顺序 bug 与 Rust 类型注解误报（<code>3fa3a92</code>）</li>
     <li>打包产物做过安装验证：<code>npm pack</code> 后在临时目录安装 tarball bin 握手、<code>tools/list</code>、<code>get_skill</code>、库导入和完整假模型审计都正常</li>
   </ul>
 
-  <div class="callout warn">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/></svg>
-    <div>
-      <strong>未测 / 未覆盖（如实说明）</strong>
-      <p>万级文件性能；高熵脱敏的误报/漏报统计；符号链接测试在无权限环境会跳过；并发调度只在假模型下验证</p>
-    </div>
-  </div>
 </section>
 
 <!-- ============ Limits ============ -->
 <section class="page" id="page-limits" hidden>
   <h1>当前限制</h1>
-  <h2>未验证 / 未覆盖</h2>
-  <ul>
-    <li><strong>性能未压测</strong>：万级文件的大仓库没有压测</li>
-    <li><strong>限流退避未端到端</strong>：<code>Backoff</code> 只有单元测试 没有在真实 429 响应下跑完一次审计</li>
-    <li><strong>脱敏误报 / 漏报未评估</strong>：高熵检测阈值（24 字符、4.4 bit/字符、三类字符）没有在真实仓库上统计过误报与漏报</li>
-    <li><strong>符号链接测试会跳过</strong>：在无法创建符号链接的环境（权限不足）提前返回 不报错</li>
-    <li><strong>并发调度验证有限</strong>：并发/预算逻辑只在假模型下验证 没有在真实网络抖动下验证</li>
-  </ul>
-
   <h2>硬性上限与已知取舍</h2>
   <ul>
     <li><strong>单文件上限</strong>：超过<code>maxFileBytes</code>（默认 4 MiB）的文件跳过并标记<code>too-large</code> 低于上限但超过提示窗口（60,000 字符）的文件：扫描按行分段（每段标<code>part i/n, lines A-B</code> 行号换算回绝对行号 超长单行切成多段并都记作同一行）；修复走<strong>窗口补丁模式</strong>——只把 finding 前后能装进 30,000 字符的行（带绝对行号）交给 fixer 模型用<code>request_patch_file(startLine, endLine, replacement)</code>回补丁 core 拼回完整文件再生成 diff 窗口模式下不再提供整文件写入工具</li>

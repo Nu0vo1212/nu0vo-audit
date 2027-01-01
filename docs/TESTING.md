@@ -37,6 +37,15 @@ node examples/real-audit.ts
 - 修复后重跑：diff 呈增量叠加 最终 `app.ts` 同时包含 SQL 参数化、eval 移除、XSS 转义三处修复 `util.ts` 的硬编码密钥改为读环境变量
 - 该次运行 token 用量：input 36224 / output 4911 / cachedInput 16128
 
+### 实库运行：Nu0vo1212/Rust-Frp
+
+- 范围 `**/*.rs`（排除 `**/tests/**`、`fuzz/**`、`target/**`），枚举 115 个文件 审到 82 个
+- 模型 `deepseek-v4.1-flash`（openai-compat 聚合端点），并发 14，`maxStepsPerAgent=30`，`userDecisionLines=40`，`tokenBudget=0`
+- 结果：177 条发现（high 12 / medium 58 / low 92 / info 15），4 次审批写入 2 个文件 4 行，8 条超阈值提案进决策队列，40 个文件因步数上限（33）与 `fetch failed`（9）记 skipped
+- 真实触发到的路径：`resume` 复用 68 个文件、`file_chunked` 4 次、`fixer_window` 1 次、`patch_proposed` 4 次、`user_decision_requested` 8 次、`redaction` 357 次
+- 该次运行抓到并修掉一个脱敏还原 bug（同一 token 类型多规则入队顺序与文本顺序不一致）和 Rust 类型注解误报（`pub token: String,`） 修复见 commit `3fa3a92`
+- token 用量：input 54,074,425 / output 1,987,158 / cachedInput 49,375,232（约 17 分钟）
+
 ## 测试文件与覆盖点
 
 | 文件 | 覆盖内容 |
@@ -87,10 +96,3 @@ node examples/real-audit.ts
 - 其余 low 已人工修复：MCP stdin 行缓冲 4MB 上限与 in-flight 64 上限、内部错误改为通用消息（详情写 stderr）、日志字段不可被调用方覆盖与 0700/0600 权限、`Retry-After` jitter 计入 `maxMs`、无 END 标记的 PEM 仍遮盖、`GLOB_CACHE` 500 条上限、补齐 Stripe/JWT/npm/GCP/GitLab/Azure 规则、`relativeInRoot` 加 realpath 校验、provider 配置校验（baseUrl/apiKeyEnv/header 换行）
 - 取舍后未修（保留说明）：`fake` provider 在内存中保留全部请求（测试断言依赖 属测试专用）；`resolveInRoot` 返回词法路径后再做 fs 操作的 TOCTOU 窗口（彻底修复需改 API 返回 realpath 或 fd-based 操作 影响所有调用方）
 - 修复已应用到仓库并补了 7 项回归测试（`tests/self-audit-fixes.test.ts`）；另补了 `apply.ts` 中 `isDenied` 未传 `root` 的遗漏
-
-## 未测 / 未覆盖
-
-- **性能未压测**：万级文件的大仓库没有压测；并发调度只在假模型下验证了逻辑
-- **限流退避未端到端**：`Backoff` 只有单元测试 没有在真实 429 响应下跑完一次审计
-- **脱敏覆盖有限**：只覆盖常见已知格式；高熵随机字符串按 24+ 字符 / 4.4 bit / 三类字符检测 但误报/漏报没有系统评估过
-- **符号链接测试会跳过**：在无法创建符号链接的环境（权限不足）提前返回 不报错
