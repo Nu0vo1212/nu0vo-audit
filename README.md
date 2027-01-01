@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/version-0.1.0-blue" alt="Version">
   <img src="https://img.shields.io/badge/node-%3E%3D22.18-brightgreen" alt="Node">
   <img src="https://img.shields.io/badge/protocol-MCP%20stdio-orange" alt="Protocol">
-  <img src="https://img.shields.io/badge/tests-98%20passing-success" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-115%20passing-success" alt="Tests">
   <img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="License">
 </p>
 
@@ -101,15 +101,25 @@ pending ──reject──► rejected                              approved
 - **导出（export_report）**：Markdown 或 JSON 报告写到 `<root>/.nu0vo/reports/<auditId>.md|.json`。
 - **项目上下文**：`contextFile` 可以是相对路径或绝对路径（项目外也读），内容完整传入不截断（上限 `maxContextBytes`，默认 1 MiB，超出直接报错）；文件缺失或不可读同样报错，不静默忽略。内容以带随机 nonce 的 `--- BEGIN PROJECT CONTEXT [nonce] ---` 围栏放进 **user 消息**（不进 system 提示词），注入前脱敏、剥离控制字符、拆掉伪造的围栏标记，并计入缓存键。
 
+### 大改动交给用户决定
+
+子模型找问题、提修复，主模型审批。改动过大时审批权上移给项目所有者：
+
+1. 修复提案超过 `userDecisionLines`（默认 40 个改动行）时不进审批队列，记为一条决策 `dec_…`，finding 状态变成 `needs-user`，审计照常结束。
+2. 主模型调用 `list_decisions`，每条决策带四样东西：**问题**（标题、级别、类别、行号、证据、解释）、**改动大小**（增 / 删行数、新内容字节数）、**改动内容**（完整 diff）、**改动原因**（fixer 给的理由）。
+3. 主模型把决策原样呈现给用户，用户三选一：**修改**（`decide_fix` 的 `apply`，写入并走同样的过期校验）、**不改**（`skip`）、**其他**（`custom` + 用户原话，fixer 带着这句话重跑；改小了直接写入，仍然过大就再生成一条决策）。
+4. 阈值以内的改动仍走主模型审批（`list_pending` → `approve` / `reject`）。主模型也可以主动把某个待审批的写入升级给用户：`escalate_fix({ requestId })`。
+5. JSON / Markdown 报告都有 `decisions` 段，`get_status` 的 `progress.pendingDecisions` 给出待决策数量。
 ### 安全
 
 - 被审代码一律当数据：提示词里明确声明，模型输出仅按 JSON 解析，不执行。
 - `.env`、`*.pem`、`*.key`、`*.p12`、`id_rsa*`、`.ssh/**`、`.npmrc`、`.netrc` 等默认不发送给模型。
 - 发送前用正则遮盖密钥：OpenAI/Anthropic/AWS/GitHub/Slack token、PEM 私钥、Bearer、密码赋值；日志同样不记录原值。
 - 所有路径经 `resolveInRoot` 校验（词法 + `realpath` 双重），符号链接越界同样拒绝。
-- 命令固定通过 `pwsh -NoProfile -NonInteractive -Command` 执行，cwd 限定项目内，子进程默认剔除 provider 密钥环境变量，输出截断 64KB。
+- 命令固定通过 `pwsh -NoProfile -NonInteractive -Command` 执行，cwd 限定项目内，子进程默认剔除 provider 密钥环境变量，输出截断到 64KB（保头 32KB + 保尾 32KB）。
 - 命令原文即执行内容，core 不做任何改写或拼接。
 - 项目上下文走 user 消息里的随机 nonce 围栏，不进 system 提示词；注入前脱敏、剥离控制字符，并拆掉内容里伪造的围栏标记。
+- 读文件先打开句柄再比对 `dev`/`ino`（`openVerified`），"先校验后打开"的窗口关闭；写文件仍有"校验哈希 → 落盘"的毫秒级窗口，由 stale 校验与 `revert` 兜底。
 
 ### 可审计与撤销
 
@@ -226,9 +236,9 @@ node examples/real-audit.ts
 
 | 工具 | 说明 |
 |---|---|
-| `start_audit` | 启动审计，返回 `auditId`；可传 `waitMs`、`scope`、`resume`、`contextFile` |
+| `start_audit` | 启动审计，返回 `auditId`；可传 `waitMs`、`scope`、`resume`、`contextFile`、`userDecisionLines` |
 | `get_status` | 状态、进度、token 用量、预算、待审批数量、复核结论计数 |
-| `get_findings` | 发现列表 + 未覆盖（预算/缓存/忽略/二进制/过大/错误）文件清单 |
+| `get_findings` | 发现列表 + 未覆盖（预算/缓存/忽略/二进制/过大/错误）文件清单；`limit`/`offset` 分页 |
 | `list_pending` | 待审批申请，含完整 diff 或完整命令原文 |
 | `approve` | 批准申请，必须原样回传 `contentHash` |
 | `reject` | 拒绝申请，可附理由 |
@@ -248,10 +258,10 @@ node examples/real-audit.ts
 | `models` | — | `scout` / `reviewer` / `fixer` 的模型引用 |
 | `concurrency` | `4` | 并发模型调用上限 |
 | `maxStepsPerAgent` | `12` | 单个子模型循环步数上限 |
-| `tokenBudget` | `200000` | token 预算上限；`0` 表示不限 |
+| `tokenBudget` | `1000000` | token 预算上限；`0` 表示不限 |
 | `approvalTimeoutMs` | `300000` | 审批超时，超时按拒绝处理 |
 | `maxFixFindings` | `10` | 最多修复多少个发现 |
-| `maxFileBytes` | `512 * 1024` | 超过则跳过并标记 `too-large` |
+| `maxFileBytes` | `512 * 1024` | 超过则跳过并标记 `too-large`；低于上限但超过提示窗口（60k 字符）的文件按行分段审计，行号自动换算 |
 | `commandTimeoutMs` | `120000` | 命令执行超时 |
 | `scrubEnv` | `true` | 子进程剔除 `*_KEY/*_TOKEN/*_SECRET/*_PASSWORD` 等环境变量 |
 | `include` / `exclude` | `['**/*']` / 默认排除 `node_modules`、`.git`、`.nu0vo`、`dist`、`build`、`coverage` | 文件筛选 glob |
@@ -283,7 +293,7 @@ nu0vo-audit/
 │   ├── core/src/         # provider、沙盒、审批、调度、风险排序、缓存、agent loop、编排
 │   └── mcp/src/          # stdio JSON-RPC MCP 服务
 ├── dist/                 # npm run build 产物（发布包入口）
-└── tests/                # 98 项测试
+└── tests/                # 115 项测试
 ```
 
 ## 测试与质量
@@ -293,7 +303,7 @@ npm run typecheck   # tsc --noEmit
 npm test            # node --test
 ```
 
-本次结果：**类型检查 0 错误，98 项测试通过，0 失败**（Windows 11 + Node 24.19.0）。CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令。
+本次结果：**类型检查 0 错误，115 项测试通过，0 失败**（Windows 11 + Node 24.19.0）。CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令。
 
 覆盖：
 
@@ -311,7 +321,10 @@ npm test            # node --test
 - 每文件记录与只追加不截断的历史（120 条写入读回仍是 120 条）、运行记录、resume（未变文件 0 次模型调用；换模型照样复用并留 `resumed` 记录；文件改动后重扫；中断后续跑只补未完成文件）
 - 范围（`working` / `ref`，临时 git 仓库实跑；无 git 时 `working` 对比最新快照、`ref` 接受快照 id / auditId；无快照覆盖全部；坏 ref 给出明确失败）
 - 复核三态（`confirmed` / `fixed` / `false-positive`）与结论落盘；按 finding ID 对齐（改标题但回传 id 仍确认；同类同行号但不同标题不再误配）；重复复核走缓存 0 次模型调用；审计进行中拒绝复核
-- Markdown / JSON 导出；`contextFile` 走 user 消息的 nonce 围栏（不进 system 提示词、伪造围栏被拆、项目外路径可读、缺失或超限直接报错）；模型伪造 `file` 路径回落
+- Markdown / JSON 导出（含 `decisions` 段）；`contextFile` 走 user 消息的 nonce 围栏（不进 system 提示词、伪造围栏被拆、项目外路径可读、缺失或超限直接报错）；模型伪造 `file` 路径回落
+- 大改动门禁：超过 `userDecisionLines` 的提案变成决策（问题 / 改动大小 / 改动内容 / 改动原因），`apply` 写入并留审批记录，`skip` 不动文件，`custom` 带用户原话重跑 fixer，`escalate_fix` 把待审批升级给用户，小改动仍直走审批队列；MCP 三个新工具全链路
+- 大文件分段：180k 字符的文件按行切块审计、finding 行号换算回绝对行号、日志记 `file_chunked`；超过提示窗口的文件只报不修（`skipped` 写明原因）
+- 其他：命令输出保头保尾 + 省略标记；`get_findings` 分页；`fake` provider 可关闭 / 限制请求保留；默认预算 1,000,000；`openVerified` 读路径校验
 
 另用真实 OpenAI 兼容端点（`deepseek-v4.1-flash`）跑通完整流程：4 个发现全部 `fix-applied`，最终文件同时保留 4 个修复。第一次真实运行暴露的并发覆盖问题已修复并加了回归测试。
 
@@ -332,12 +345,12 @@ npm test            # node --test
 
 ### 硬性上限与已知取舍
 
-- **单文件上限**：超过 `maxFileBytes`（默认 512KB）的文件跳过，标记 `too-large`。
-- **命令输出截断**：64KB，超出标记 `truncated`。
-- **MCP 单行上限**：stdin 一行最大 4MB，超长丢弃并返回 `-32700 line too long`。
+- **单文件上限**：超过 `maxFileBytes`（默认 512KB）的文件跳过并标记 `too-large`。低于上限但超过提示窗口（60,000 字符）的文件按行分段审计（每段标 `part i/n, lines A-B`，finding 行号自动换算回绝对行号）；超过提示窗口的文件只报不修，`skipped` 里以 `too-large` + `fixer:` 说明。
+- **命令输出截断**：保留头 32KB + 尾 32KB，中间一行 `… N bytes omitted …`，标记 `truncated`（失败原因通常在尾部，所以尾部必须留）。
+- **MCP 单行上限**：stdin 一行最大 4MB，超长丢弃并返回 `-32700 line too long`；响应超过 400,000 字符时替换为提示（改用 `get_findings` 的 `limit`/`offset` 分页，或用 `export_report` 落盘），`get_report` / `export_report` 超限时返回落盘路径与摘要。
 - **MCP 并发上限**：在途请求最多 64，超出返回 `-32000`。
-- **单 agent 步数**：`maxStepsPerAgent` 默认 12，`maxFixFindings` 默认 10，`tokenBudget` 默认 200000（`0` 为不限）——可调，但超限即停止。
-- **已知取舍（保留未改）**：`fake` provider 在内存中保留全部请求（测试断言依赖）；`resolveInRoot` 返回词法路径后再做文件操作，存在 TOCTOU 窗口。
+- **单 agent 步数**：`maxStepsPerAgent` 默认 12，`maxFixFindings` 默认 10，`tokenBudget` 默认 1000000（`0` 为不限）——可调，但超限即停止；`userDecisionLines` 默认 40（`0` 关闭大改动门禁）。
+- **读路径 TOCTOU 已关闭**：`openVerified` 先打开文件句柄，再比对句柄与已校验 realpath 的 `dev`/`ino`，换链接的窗口消失。写路径仍是“校验哈希 → 落盘”，靠 approval 的 stale 校验与 `revert` 兜底。`fake` provider 默认保留请求供测试断言，可用 `fakeOptions: { keepRequests: false }` 或 `maxRetained` 限制。
 
 ## License
 

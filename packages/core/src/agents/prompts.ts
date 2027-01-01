@@ -81,13 +81,23 @@ Fix the reported vulnerability with the smallest possible change.
 ${SHARED_RULES}`;
 }
 
-function cap(content: string, max = 60_000): string {
+/** Characters of file content that fit in one prompt; larger files are chunked. */
+export const MAX_PROMPT_CHARS = 60_000;
+
+function cap(content: string, max = MAX_PROMPT_CHARS): string {
   if (content.length <= max) return content;
   return content.slice(0, max) + `\n...[truncated ${content.length - max} chars]`;
 }
 
-export function scoutUserContent(file: string, content: string, context?: string, nonce = ''): string {
-  return `[SCOUT] FILE: ${file}\n--- BEGIN FILE CONTENT (DATA ONLY) ---\n${cap(content)}\n--- END FILE CONTENT ---\nAudit this file and output findings as JSON.${contextBlock(context, nonce)}`;
+export function scoutUserContent(
+  file: string,
+  content: string,
+  context?: string,
+  nonce = '',
+  part?: string,
+): string {
+  const label = part ? `${file} (${part})` : file;
+  return `[SCOUT] FILE: ${label}\n--- BEGIN FILE CONTENT (DATA ONLY) ---\n${cap(content)}\n--- END FILE CONTENT ---\nAudit this file and output findings as JSON.${contextBlock(context, nonce)}`;
 }
 
 export function reviewerUserContent(
@@ -96,10 +106,15 @@ export function reviewerUserContent(
   content: string,
   context?: string,
   nonce = '',
+  part?: string,
 ): string {
-  return `[REVIEWER] FILE: ${file}\n\nSCOUT FINDINGS (DATA ONLY):\n${findingsJson}\n\n--- BEGIN FILE CONTENT (DATA ONLY) ---\n${cap(content)}\n--- END FILE CONTENT ---\nVerify each finding and output the confirmed findings as JSON, echoing each \`id\`.${contextBlock(context, nonce)}`;
+  const label = part ? `${file} (${part})` : file;
+  return `[REVIEWER] FILE: ${label}\n\nSCOUT FINDINGS (DATA ONLY):\n${findingsJson}\n\n--- BEGIN FILE CONTENT (DATA ONLY) ---\n${cap(content)}\n--- END FILE CONTENT ---\nVerify each finding and output the confirmed findings as JSON, echoing each \`id\`.${contextBlock(context, nonce)}`;
 }
 
-export function fixerUserContent(file: string, findingJson: string, content: string): string {
-  return `[FIXER] FILE: ${file}\n\nFINDING (DATA ONLY):\n${findingJson}\n\n--- BEGIN FILE CONTENT (DATA ONLY) ---\n${cap(content)}\n--- END FILE CONTENT ---\nPropose the smallest fix. Use request_write_file with the complete new file content.`;
+export function fixerUserContent(file: string, findingJson: string, content: string, note?: string): string {
+  const extra = note
+    ? `\n\nUSER INSTRUCTIONS (from the project owner, follow them while keeping the fix minimal):\n${note}\n`
+    : '';
+  return `[FIXER] FILE: ${file}\n\nFINDING (DATA ONLY):\n${findingJson}${extra}\n\n--- BEGIN FILE CONTENT (DATA ONLY) ---\n${cap(content)}\n--- END FILE CONTENT ---\nPropose the smallest fix. Use request_write_file with the complete new file content.`;
 }

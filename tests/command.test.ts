@@ -58,15 +58,32 @@ test('runPwsh: multi-line stdout keeps order and newlines', async () => {
   }
 });
 
-test('runPwsh: large output is capped at 64KB and marked truncated', async () => {
+test('runPwsh: large output keeps the head and the tail, with an omission marker', async () => {
   const root = makeTempProject({ 'a.txt': 'x' });
   try {
     const r = await runPwsh("1..5000 | ForEach-Object { 'x' * 100 }", root, 60_000, process.env);
     assert.equal(r.exitCode, 0);
     assert.equal(r.truncated, true);
+    assert.match(r.stdout, /… \[\d+ bytes omitted\] …/);
+    assert.ok(r.stdout.startsWith('x'.repeat(100)), 'head is kept');
+    assert.ok(r.stdout.replace(/\r/g, '').trimEnd().endsWith('x'.repeat(100)), 'tail is kept');
+    // 64KB of payload plus the marker line
     const bytes = Buffer.byteLength(r.stdout, 'utf8');
-    assert.ok(bytes <= 64 * 1024, `stdout ${bytes} bytes exceeds cap`);
+    assert.ok(bytes <= 64 * 1024 + 64, `stdout ${bytes} bytes exceeds cap plus marker`);
     assert.ok(bytes >= 64 * 1024 - 4, `stdout ${bytes} bytes should be near the cap`);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('runPwsh: the failing tail of a long output survives truncation', async () => {
+  const root = makeTempProject({ 'a.txt': 'x' });
+  try {
+    const cmd = "1..3000 | ForEach-Object { 'noise' * 40 }; Write-Output 'FINAL-ERROR-MARKER'; exit 3";
+    const r = await runPwsh(cmd, root, 60_000, process.env);
+    assert.equal(r.exitCode, 3);
+    assert.equal(r.truncated, true);
+    assert.ok(r.stdout.includes('FINAL-ERROR-MARKER'), 'the last line of the output is kept');
   } finally {
     cleanup(root);
   }

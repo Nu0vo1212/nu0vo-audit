@@ -86,11 +86,15 @@ export interface ProviderConfig {
   apiKeyEnv?: string;
   defaultHeaders?: Record<string, string>;
   script?: FakeScript;
+  /** Fake provider only: request retention for tests. */
+  fakeOptions?: { keepRequests?: boolean; maxRetained?: number };
 }
 
 // ---------- Findings ----------
 
 export type FindingVerdict = 'confirmed' | 'false-positive' | 'fixed';
+
+export type FindingStatus = 'open' | 'fix-proposed' | 'fix-applied' | 'fix-rejected' | 'needs-user';
 
 export interface Finding {
   id: string;
@@ -105,7 +109,7 @@ export interface Finding {
   confidence: number;
   role: Role;
   reviewedBy?: string;
-  status: 'open' | 'fix-proposed' | 'fix-applied' | 'fix-rejected';
+  status: FindingStatus;
   /** File hash at the time the finding was first recorded. */
   fileHash?: string;
   /** Set by revalidate(). */
@@ -205,6 +209,43 @@ export interface AppliedRecord {
   appliedAt: number;
 }
 
+// ---------- User decisions for large fixes ----------
+
+export type DecisionChoice = 'apply' | 'skip' | 'custom';
+
+/**
+ * A fix proposal that is too large to be approved silently. The main model
+ * shows it to the project owner as: problem, change size, change content and
+ * reason; the owner answers apply / skip / custom instructions.
+ */
+export interface DecisionRequest {
+  id: string;
+  auditId: string;
+  findingId: string;
+  file: string;
+  problem: {
+    title: string;
+    severity: Severity;
+    category: string;
+    line?: number;
+    evidence: string;
+    explanation: string;
+  };
+  changeSize: { added: number; removed: number; lines: number; files: number; bytes: number };
+  /** Unified diff of the proposed change. */
+  changeContent: string;
+  /** Why the fixer proposes this change. */
+  reason: string;
+  status: 'pending' | 'applied' | 'skipped' | 'custom';
+  createdAt: number;
+  decidedAt?: number;
+  decidedBy?: string;
+  userNote?: string;
+  /** Id of the approval created when the user chose apply. */
+  approvalId?: string;
+  result?: string;
+}
+
 // ---------- Config / Report ----------
 
 export interface AuditConfig {
@@ -223,6 +264,8 @@ export interface AuditConfig {
   commandTimeoutMs?: number;
   maxFixFindings?: number;
   maxFileBytes?: number;
+  /** Changed lines above which a fix is shown to the project owner instead of being approved directly. 0 disables the gate. */
+  userDecisionLines?: number;
   /** Which files to audit. Defaults to the whole project. */
   scope?: AuditScope;
   /** Reuse per-file records from earlier runs when the file hash still matches. */
@@ -249,6 +292,7 @@ export interface AuditStatus {
     filesSkipped: number;
     findings: number;
     pendingApprovals: number;
+    pendingDecisions: number;
     appliedChanges: number;
   };
   tokens: { input: number; output: number; cachedInput: number };
@@ -293,5 +337,7 @@ export interface AuditReport {
   resumed: number;
   /** How the file set was resolved: whole project, git diff, or a local snapshot diff. */
   scopeSource: 'all' | 'git' | 'snapshot';
+  /** Fix proposals that were handed to the project owner for a decision. */
+  decisions: DecisionRequest[];
   error?: string;
 }

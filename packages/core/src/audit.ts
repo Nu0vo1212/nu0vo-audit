@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import type {
   ApprovalDecision,
   ApprovalRequest,
@@ -8,6 +9,8 @@ import type {
   AuditScope,
   AuditState,
   AuditStatus,
+  DecisionChoice,
+  DecisionRequest,
   Finding,
   ModelRef,
   Provider,
@@ -27,12 +30,12 @@ import { Budget } from './scheduler/budget.ts';
 import { buildDeps, depsOf, reverseDepsOf, type DepGraph } from './risk/deps.ts';
 import { scoreFiles } from './risk/priority.ts';
 import { CacheStore } from './cache/cache.ts';
-import { TOOL_SCHEMAS } from './tools/registry.ts';
+import { TOOL_SCHEMAS, type ProposalGateResult, type WriteProposal } from './tools/registry.ts';
 import { runScout, runReviewer, runFixer, type AgentRuntime } from './agents/roles.ts';
-import { PROMPT_VERSION } from './agents/prompts.ts';
+import { MAX_PROMPT_CHARS, PROMPT_VERSION } from './agents/prompts.ts';
 import { canonicalJson, fileHash, sha256 } from './approval/hash.ts';
 import { globMatch, isDenied, redact } from './sandbox/redact.ts';
-import { toPosix } from './sandbox/path.ts';
+import { openVerifiedSync, PathEscapeError, toPosix } from './sandbox/path.ts';
 import { assignFindingIds, mergeFindingState } from './findings/id.ts';
 import { loadProjectId, StateStore, type RecordStage, type RevalidateCacheEntry } from './state/records.ts';
 import { resolveScope } from './scope/diff.ts';
@@ -66,6 +69,66 @@ const SKIP_DIRS = new Set([
   '__pycache__',
 ]);
 
+/** Characters per prompt chunk; comfortably below MAX_PROMPT_CHARS. */
+const CHUNK_CHARS = 50_000;
+
+/** Count changed lines in a unified diff and the size of the new content. */
+export function diffSize(diff: string, newContent: string): DecisionRequest['changeSize'] {
+  let added = 0;
+  let removed = 0;
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('+++') || line.startsWith('---')) continue;
+    if (line.startsWith('+')) added++;
+    else if (line.startsWith('-')) removed++;
+  }
+  return { added, removed, lines: added + removed, files: 1, bytes: Buffer.byteLength(newContent) };
+}
+
+export interface FileChunk {
+  text: string;
+  /** Number of lines that precede this chunk (0-based). */
+  lineOffset: number;
+  /** 1-based index of this chunk. */
+  index: number;
+  total: number;
+  /** Human label, only set when the file is split. */
+  label?: string;
+}
+
+/**
+ * Split file content into prompt-sized chunks at line boundaries so that a file
+ * larger than the prompt window is audited in full instead of being cut off
+ * silently. Small files come back as a single chunk with no label.
+ */
+export function chunkFile(content: string, maxChars = CHUNK_CHARS): FileChunk[] {
+  if (content.length <= MAX_PROMPT_CHARS) {
+    return [{ text: content, lineOffset: 0, index: 1, total: 1 }];
+  }
+  const lines = content.split('\n');
+  const parts: { text: string; lineOffset: number; lines: number }[] = [];
+  let buf: string[] = [];
+  let size = 0;
+  let offset = 0;
+  for (const line of lines) {
+    if (buf.length > 0 && size + line.length + 1 > maxChars) {
+      parts.push({ text: buf.join('\n'), lineOffset: offset, lines: buf.length });
+      offset += buf.length;
+      buf = [];
+      size = 0;
+    }
+    buf.push(line);
+    size += line.length + 1;
+  }
+  if (buf.length > 0) parts.push({ text: buf.join('\n'), lineOffset: offset, lines: buf.length });
+  return parts.map((p, i) => ({
+    text: p.text,
+    lineOffset: p.lineOffset,
+    index: i + 1,
+    total: parts.length,
+    label: `part ${i + 1}/${parts.length}, lines ${p.lineOffset + 1}-${p.lineOffset + p.lines}`,
+  }));
+}
+
 export class AuditRun {
   id: string;
   root: string;
@@ -95,6 +158,12 @@ export class AuditRun {
   private exclude: string[];
   private maxFileBytes: number;
   private maxFixFindings: number;
+  /** Changed lines above which a fix goes to the project owner for a decision. */
+  private userDecisionLines: number;
+  /** Fix proposals handed to the project owner (large changes). */
+  decisions: DecisionRequest[] = [];
+  /** Payload behind each decision, so `apply` can be carried out later. */
+  private proposalPayloads = new Map<string, WriteProposal>();
   private filesTotal = 0;
   private skippedKeys = new Set<string>();
   private fileLocks = new Map<string, Promise<unknown>>();
@@ -141,7 +210,7 @@ export class AuditRun {
 
     this.logger = new AuditLogger(path.join(logDir, `${this.id}.jsonl`));
     this.repoContext = this.loadContextFile(config.contextFile);
-    this.budget = new Budget(config.tokenBudget ?? 200_000);
+    this.budget = new Budget(config.tokenBudget ?? 1_000_000);
     this.cache = new CacheStore(cacheDir);
     this.applier = new Applier({
       root: this.root,
@@ -174,6 +243,7 @@ export class AuditRun {
     this.exclude = config.exclude ?? DEFAULT_EXCLUDE;
     this.maxFileBytes = config.maxFileBytes ?? 512 * 1024;
     this.maxFixFindings = config.maxFixFindings ?? 10;
+    this.userDecisionLines = config.userDecisionLines ?? 40;
 
     this.semaphore = new Semaphore(config.concurrency ?? 4);
     this.backoff = new Backoff();
@@ -559,21 +629,26 @@ export class AuditRun {
       this.addSkipped({ file, reason: 'ignored', detail: 'protected' });
       return null;
     }
-    const abs = path.join(this.root, file);
-    let stat: fs.Stats;
-    try {
-      stat = fs.statSync(abs);
-    } catch {
-      return null;
-    }
-    if (stat.size > this.maxFileBytes) {
-      this.addSkipped({ file, reason: 'too-large' });
-      return null;
-    }
     let buf: Buffer;
     try {
-      buf = fs.readFileSync(abs);
-    } catch {
+      const { fd, stat } = openVerifiedSync(this.root, file);
+      try {
+        if (stat.size > this.maxFileBytes) {
+          this.addSkipped({ file, reason: 'too-large' });
+          return null;
+        }
+        buf = fs.readFileSync(fd);
+      } finally {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // ignore
+        }
+      }
+    } catch (e) {
+      if (e instanceof PathEscapeError) {
+        this.addSkipped({ file, reason: 'ignored', detail: 'path changed while opening' });
+      }
       return null;
     }
     if (buf.subarray(0, 4096).includes(0)) {
@@ -634,13 +709,34 @@ export class AuditRun {
       this.addSkipped({ file, reason: 'budget', detail: 'scout' });
       return;
     }
-    this.budget.reserve(500);
+
+    const chunks = chunkFile(content);
+    if (chunks.length > 1) this.logger.log('file_chunked', { file, parts: chunks.length });
 
     try {
-      const found = this.normalizeFindings(
-        await runScout(this.runtime, `scout_${file}`, file, content),
-        file,
-      );
+      const collected: Finding[] = [];
+      let budgetHit = false;
+      for (const chunk of chunks) {
+        if (this.cancelled) return;
+        if (!this.budget.canSpend(500)) {
+          this.addSkipped({ file, reason: 'budget', detail: 'scout' });
+          budgetHit = true;
+          break;
+        }
+        this.budget.reserve(500);
+        try {
+          const raw = await runScout(this.runtime, `scout_${file}#${chunk.index}`, file, chunk.text, chunk.label);
+          for (const f of raw) {
+            if (f.line !== undefined) f.line += chunk.lineOffset;
+            if (f.endLine !== undefined) f.endLine += chunk.lineOffset;
+            collected.push(f);
+          }
+        } finally {
+          this.budget.release(500);
+        }
+      }
+      if (budgetHit && collected.length === 0) return;
+      const found = this.normalizeFindings(collected, file);
       this.covered.push(file);
       for (const f of found) this.addFinding(f);
       this.cache.set(key, {
@@ -655,7 +751,7 @@ export class AuditRun {
         createdAt: Date.now(),
       });
       this.recordStage(file, 'scouted', found);
-      this.logger.log('scout_done', { file, findings: found.length });
+      this.logger.log('scout_done', { file, findings: found.length, parts: chunks.length });
     } catch (e) {
       if (this.cancelled) return;
       if (e instanceof BudgetExhaustedError) {
@@ -664,8 +760,6 @@ export class AuditRun {
         this.addSkipped({ file, reason: 'error', detail: `scout: ${(e as Error).message}` });
         this.logger.log('scout_error', { file, error: (e as Error).message });
       }
-    } finally {
-      this.budget.release(500);
     }
   }
 
@@ -703,13 +797,49 @@ export class AuditRun {
       this.addSkipped({ file, reason: 'budget', detail: 'reviewer' });
       return;
     }
-    this.budget.reserve(500);
 
+    const chunks = chunkFile(content);
     try {
-      const confirmed = this.normalizeFindings(
-        await runReviewer(this.runtime, `reviewer_${file}`, file, scoutFindings, content),
-        file,
-      );
+      const collected: Finding[] = [];
+      let budgetHit = false;
+      for (const chunk of chunks) {
+        if (this.cancelled) return;
+        // Findings are reviewed against the chunk that contains their line;
+        // findings without a line go with the first chunk.
+        const nextChunk = chunks[chunk.index];
+        const chunkEnd = nextChunk ? nextChunk.lineOffset : Number.POSITIVE_INFINITY;
+        const chunkFindings = chunks.length === 1
+          ? scoutFindings
+          : scoutFindings.filter((f) =>
+              f.line === undefined ? chunk.index === 1 : f.line > chunk.lineOffset && f.line <= chunkEnd,
+            );
+        if (chunkFindings.length === 0) continue;
+        if (!this.budget.canSpend(500)) {
+          this.addSkipped({ file, reason: 'budget', detail: 'reviewer' });
+          budgetHit = true;
+          break;
+        }
+        this.budget.reserve(500);
+        try {
+          const raw = await runReviewer(
+            this.runtime,
+            `reviewer_${file}#${chunk.index}`,
+            file,
+            chunkFindings,
+            chunk.text,
+            chunk.label,
+          );
+          for (const f of raw) {
+            if (f.line !== undefined) f.line += chunk.lineOffset;
+            if (f.endLine !== undefined) f.endLine += chunk.lineOffset;
+            collected.push(f);
+          }
+        } finally {
+          this.budget.release(500);
+        }
+      }
+      if (budgetHit && collected.length === 0) return;
+      const confirmed = this.normalizeFindings(collected, file);
       this.replaceFindings(file, confirmed);
       this.cache.set(key, {
         key,
@@ -723,7 +853,7 @@ export class AuditRun {
         createdAt: Date.now(),
       });
       this.recordStage(file, 'reviewed', confirmed);
-      this.logger.log('review_done', { file, confirmed: confirmed.length });
+      this.logger.log('review_done', { file, confirmed: confirmed.length, parts: chunks.length });
     } catch (e) {
       if (this.cancelled) return;
       if (e instanceof BudgetExhaustedError) {
@@ -732,8 +862,6 @@ export class AuditRun {
         this.addSkipped({ file, reason: 'error', detail: `reviewer: ${(e as Error).message}` });
         this.logger.log('reviewer_error', { file, error: (e as Error).message });
       }
-    } finally {
-      this.budget.release(500);
     }
   }
 
@@ -741,6 +869,14 @@ export class AuditRun {
     if (this.cancelled) return;
     const content = this.readFileForModel(finding.file);
     if (content === null) return;
+    if (content.length > MAX_PROMPT_CHARS) {
+      // The fixer must return the complete new file content, so it needs the
+      // whole file in one prompt; files past the prompt window are reported
+      // instead of being fixed against a truncated view.
+      this.addSkipped({ file: finding.file, reason: 'too-large', detail: 'fixer: file exceeds the prompt window' });
+      this.logger.log('fixer_skipped_large', { file: finding.file, chars: content.length });
+      return;
+    }
     const baseHash = fileHash(path.join(this.root, finding.file)) ?? '';
 
     if (!this.budget.canSpend(500)) {
@@ -753,6 +889,7 @@ export class AuditRun {
       await runFixer(this.runtime, `fixer_${finding.id}`, finding, content, {
         targetFile: finding.file,
         expectedFileHash: baseHash,
+        proposalGate: (p) => this.routeProposal(finding, p),
       });
     } catch (e) {
       if (this.cancelled) return;
@@ -766,9 +903,11 @@ export class AuditRun {
     }
 
     const reqs = this.queue.all().filter((r) => r.findingId === finding.id);
+    const pendingDecision = this.decisions.some((d) => d.findingId === finding.id && d.status === 'pending');
     if (reqs.some((r) => r.status === 'applied')) finding.status = 'fix-applied';
+    else if (pendingDecision) finding.status = 'needs-user';
     else if (reqs.length > 0) finding.status = 'fix-rejected';
-    else finding.status = 'open';
+    else if (finding.status !== 'needs-user') finding.status = 'open';
   }
 
   // ---------- public control surface ----------
@@ -795,6 +934,7 @@ export class AuditRun {
         filesSkipped: this.skipped.length,
         findings: this.findings.length,
         pendingApprovals: pending.length,
+        pendingDecisions: this.decisions.filter((d) => d.status === 'pending').length,
         appliedChanges: applied,
       },
       tokens: { ...this.tokens },
@@ -832,6 +972,248 @@ export class AuditRun {
       }
     }
     return res;
+  }
+
+  // ---------- user decisions for large fixes ----------
+
+  /**
+   * Gate for write proposals. A change larger than `userDecisionLines` is not
+   * queued for the main agent; it is recorded as a decision the main agent must
+   * show to the project owner (problem, change size, change content, reason).
+   */
+  private routeProposal(finding: Finding, p: WriteProposal): ProposalGateResult {
+    const size = diffSize(p.diff, p.newContent);
+    if (this.userDecisionLines <= 0 || size.lines <= this.userDecisionLines) return { route: 'approval' };
+    const dec = this.recordDecision(finding, p, size);
+    this.logger.log('user_decision_requested', {
+      decisionId: dec.id,
+      findingId: finding.id,
+      file: p.path,
+      changeSize: size,
+      limit: this.userDecisionLines,
+    });
+    return {
+      route: 'handled',
+      message: `DEFERRED TO USER: this change touches ${size.lines} lines (+${size.added}/-${size.removed}), above the ${this.userDecisionLines}-line gate. It was recorded as decision ${dec.id} for the project owner to approve or reject. Do not submit it again; finish with a short summary.`,
+    };
+  }
+
+  private recordDecision(finding: Finding, p: WriteProposal, size: DecisionRequest['changeSize']): DecisionRequest {
+    const dec: DecisionRequest = {
+      id: `dec_${crypto.randomBytes(6).toString('hex')}`,
+      auditId: this.id,
+      findingId: finding.id,
+      file: p.path,
+      problem: {
+        title: finding.title,
+        severity: finding.severity,
+        category: finding.category,
+        line: finding.line,
+        evidence: finding.evidence,
+        explanation: finding.explanation,
+      },
+      changeSize: size,
+      changeContent: p.diff,
+      reason: p.reason ?? finding.explanation,
+      status: 'pending',
+      createdAt: Date.now(),
+    };
+    this.proposalPayloads.set(dec.id, p);
+    this.decisions.push(dec);
+    finding.status = 'needs-user';
+    return dec;
+  }
+
+  /** Decisions recorded for this audit, newest last. */
+  listDecisions(opts: { status?: DecisionRequest['status'] } = {}): DecisionRequest[] {
+    return this.decisions.filter((d) => !opts.status || d.status === opts.status);
+  }
+
+  /**
+   * Answer a decision: `apply` writes the proposal (with the same stale check
+   * and logging as any approval), `skip` leaves the code untouched, `custom`
+   * re-runs the fixer with the owner's instructions.
+   */
+  async decide(
+    decisionId: string,
+    choice: DecisionChoice,
+    note?: string,
+  ): Promise<{ ok: boolean; status?: DecisionRequest['status']; error?: string; approvalId?: string; decisionId?: string }> {
+    const dec = this.decisions.find((d) => d.id === decisionId);
+    if (!dec) return { ok: false, error: 'unknown_decision' };
+    if (dec.status !== 'pending') return { ok: false, error: 'not_pending', status: dec.status };
+    const finding = this.findings.find((f) => f.id === dec.findingId);
+
+    if (choice === 'skip') {
+      dec.status = 'skipped';
+      dec.decidedAt = Date.now();
+      dec.decidedBy = 'user';
+      dec.userNote = note;
+      if (finding) finding.status = 'fix-rejected';
+      this.logger.log('user_decision', { decisionId, choice, findingId: dec.findingId });
+      return { ok: true, status: 'skipped' };
+    }
+
+    if (choice === 'apply') {
+      const payload = this.proposalPayloads.get(decisionId);
+      if (!payload) return { ok: false, error: 'unknown_decision' };
+      const { request } = await this.queue.submit({
+        kind: 'write_file',
+        agentId: 'user',
+        role: 'fixer',
+        findingId: dec.findingId,
+        payload: {
+          kind: 'write_file',
+          path: payload.path,
+          diff: payload.diff,
+          oldContent: payload.oldContent,
+          newContent: payload.newContent,
+          baseFileHash: payload.baseFileHash,
+        },
+        reason: dec.reason,
+      });
+      const res = await this.queue.approve(request.id, request.contentHash, 'user', note);
+      if (!res.ok) {
+        dec.status = 'skipped';
+        dec.decidedAt = Date.now();
+        dec.decidedBy = 'user';
+        dec.userNote = note;
+        dec.result = `not applied: ${res.error}`;
+        if (finding) finding.status = 'open';
+        this.logger.log('user_decision', { decisionId, choice, findingId: dec.findingId, error: res.error });
+        return { ok: false, error: res.error, decisionId };
+      }
+      dec.status = 'applied';
+      dec.decidedAt = Date.now();
+      dec.decidedBy = 'user';
+      dec.userNote = note;
+      dec.approvalId = request.id;
+      dec.result = 'applied';
+      if (finding) finding.status = 'fix-applied';
+      this.logger.log('user_decision', { decisionId, choice, findingId: dec.findingId, approvalId: request.id });
+      return { ok: true, status: 'applied', approvalId: request.id, decisionId };
+    }
+
+    if (choice !== 'custom') return { ok: false, error: 'invalid_choice' };
+    if (!note || !note.trim()) return { ok: false, error: 'note_required' };
+    if (!finding) return { ok: false, error: 'unknown_finding' };
+    const content = this.readFileForModel(finding.file);
+    if (content === null) return { ok: false, error: 'file_unreadable' };
+    if (!this.budget.canSpend(500)) {
+      this.addSkipped({ file: finding.file, reason: 'budget', detail: 'fixer (user note)' });
+      return { ok: false, error: 'budget_exhausted' };
+    }
+
+    dec.status = 'custom';
+    dec.decidedAt = Date.now();
+    dec.decidedBy = 'user';
+    dec.userNote = note;
+    dec.result = 're-running the fixer with the user instructions';
+    this.logger.log('user_decision', { decisionId, choice, findingId: dec.findingId, note });
+
+    const baseHash = fileHash(path.join(this.root, finding.file)) ?? '';
+    this.budget.reserve(500);
+    try {
+      await runFixer(this.runtime, `fixer_${finding.id}_user`, finding, content, {
+        targetFile: finding.file,
+        expectedFileHash: baseHash,
+        note,
+        proposalGate: (p) => this.routeUserNoteProposal(finding, p, note),
+      });
+    } catch (e) {
+      if (e instanceof BudgetExhaustedError) {
+        this.addSkipped({ file: finding.file, reason: 'budget', detail: 'fixer (user note)' });
+      } else {
+        this.logger.log('fixer_error', { finding: finding.id, error: (e as Error).message });
+      }
+    } finally {
+      this.budget.release(500);
+    }
+
+    const applied = this.queue.all().some((r) => r.findingId === finding.id && r.status === 'applied');
+    const pending = this.decisions.some((d) => d.findingId === finding.id && d.status === 'pending');
+    if (applied) finding.status = 'fix-applied';
+    else if (pending) finding.status = 'needs-user';
+    else if (finding.status === 'needs-user') finding.status = 'open';
+    return { ok: true, status: 'custom', decisionId };
+  }
+
+  /**
+   * Gate for proposals produced after the owner's instructions: a change that
+   * still exceeds the gate becomes a new decision, otherwise the owner's
+   * instruction already covers it and it is applied directly.
+   */
+  private async routeUserNoteProposal(finding: Finding, p: WriteProposal, note: string): Promise<ProposalGateResult> {
+    const size = diffSize(p.diff, p.newContent);
+    if (this.userDecisionLines > 0 && size.lines > this.userDecisionLines) {
+      const dec = this.recordDecision(finding, p, size);
+      this.logger.log('user_decision_requested', {
+        decisionId: dec.id,
+        findingId: finding.id,
+        file: p.path,
+        changeSize: size,
+        limit: this.userDecisionLines,
+        afterUserNote: true,
+      });
+      return {
+        route: 'handled',
+        message: `DEFERRED TO USER AGAIN: the revised change still touches ${size.lines} lines (+${size.added}/-${size.removed}); recorded as decision ${dec.id}. Do not submit it again; finish with a short summary.`,
+      };
+    }
+    const { request } = await this.queue.submit({
+      kind: 'write_file',
+      agentId: 'user-note',
+      role: 'fixer',
+      findingId: finding.id,
+      payload: {
+        kind: 'write_file',
+        path: p.path,
+        diff: p.diff,
+        oldContent: p.oldContent,
+        newContent: p.newContent,
+        baseFileHash: p.baseFileHash,
+      },
+      reason: p.reason ?? note,
+    });
+    const res = await this.queue.approve(request.id, request.contentHash, 'user', note);
+    if (!res.ok) {
+      return { route: 'handled', message: `ERROR: the change was not applied (${res.error}).` };
+    }
+    return { route: 'handled', message: `APPROVED and applied: ${request.id}` };
+  }
+
+  /**
+   * Hand a pending approval to the project owner instead of deciding it. The
+   * fixer is unblocked with a rejection; the proposal becomes a decision.
+   */
+  async escalateApproval(
+    requestId: string,
+    note?: string,
+  ): Promise<{ ok: boolean; error?: string; decisionId?: string }> {
+    const req = this.queue.get(requestId);
+    if (!req) return { ok: false, error: 'unknown_request' };
+    if (req.status !== 'pending') return { ok: false, error: 'not_pending' };
+    if (req.payload.kind !== 'write_file') return { ok: false, error: 'not_a_write' };
+    const finding = this.findings.find((f) => f.id === req.findingId);
+    if (!finding) return { ok: false, error: 'unknown_finding' };
+    const p: WriteProposal = {
+      path: req.payload.path,
+      diff: req.payload.diff,
+      oldContent: req.payload.oldContent,
+      newContent: req.payload.newContent,
+      baseFileHash: req.payload.baseFileHash,
+      reason: req.reason,
+    };
+    const dec = this.recordDecision(finding, p, diffSize(p.diff, p.newContent));
+    this.queue.reject(requestId, note ?? 'escalated to the project owner for a decision', 'main-agent');
+    this.logger.log('user_decision_requested', {
+      decisionId: dec.id,
+      findingId: finding.id,
+      approvalId: requestId,
+      escalated: true,
+      changeSize: dec.changeSize,
+    });
+    return { ok: true, decisionId: dec.id };
   }
 
   /**
@@ -1061,7 +1443,9 @@ export class AuditRun {
     severity?: Severity[];
     file?: string;
     status?: Finding['status'];
-  }): { findings: Finding[]; skipped: SkipEntry[]; covered: string[] } {
+    limit?: number;
+    offset?: number;
+  }): { findings: Finding[]; skipped: SkipEntry[]; covered: string[]; total: number; offset: number; limit: number } {
     let out = this.findings;
     if (filter?.severity && filter.severity.length > 0) {
       out = out.filter((f) => filter.severity!.includes(f.severity));
@@ -1072,7 +1456,11 @@ export class AuditRun {
     if (filter?.status) {
       out = out.filter((f) => f.status === filter.status);
     }
-    return { findings: out, skipped: this.skipped, covered: this.covered };
+    const total = out.length;
+    const offset = Math.max(0, Math.floor(Number(filter?.offset ?? 0)) || 0);
+    const limit = Math.max(1, Math.floor(Number(filter?.limit ?? 200)) || 200);
+    const page = out.slice(offset, offset + limit);
+    return { findings: page, skipped: this.skipped, covered: this.covered, total, offset, limit };
   }
 
   buildReport(): AuditReport {
@@ -1098,6 +1486,7 @@ export class AuditRun {
       budget: this.budget.snapshot(),
       resumed: this.resumed,
       scopeSource: this.scopeSource,
+      decisions: this.decisions.map((d) => ({ ...d })),
       error: this.error,
     };
   }

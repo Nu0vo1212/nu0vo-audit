@@ -7,7 +7,7 @@ import type {
   ToolSchema,
   WriteFilePayload,
 } from '../types.ts';
-import { resolveInRoot, toPosix } from '../sandbox/path.ts';
+import { openVerified, PathEscapeError, resolveInRoot, toPosix } from '../sandbox/path.ts';
 import { globMatch, isDenied, redact } from '../sandbox/redact.ts';
 import { fileHash } from '../approval/hash.ts';
 import { unifiedDiff } from '../diff.ts';
@@ -27,7 +27,26 @@ export interface ToolContext {
   targetFile?: string;
   /** Hash of targetFile content the fixer is working from; updated by read_file. */
   expectedFileHash?: string;
+  /**
+   * Optional gate for write proposals. The audit uses it to route large
+   * changes to the project owner instead of the approval queue.
+   */
+  proposalGate?: (p: WriteProposal) => ProposalGateResult | Promise<ProposalGateResult>;
 }
+
+export interface WriteProposal {
+  path: string;
+  diff: string;
+  oldContent: string | null;
+  newContent: string;
+  baseFileHash: string;
+  reason?: string;
+}
+
+export type ProposalGateResult =
+  | { route: 'approval' }
+  /** The gate already handled the proposal (deferred to the user, or applied). */
+  | { route: 'handled'; message: string };
 
 function normalizeRel(input: string): string {
   let p = input.replace(/\\/g, '/').trim();
@@ -136,18 +155,21 @@ async function readFileTool(args: Record<string, unknown>, ctx: ToolContext): Pr
     ctx.logger.log('tool_denied', { tool: 'read_file', path: rel, reason: 'escape' });
     return `ERROR: ${(e as Error).message}`;
   }
-  let stat: fs.Stats;
-  try {
-    stat = fs.statSync(abs);
-  } catch {
-    return `ERROR: file not found: ${rel}`;
-  }
-  if (stat.isDirectory()) return `ERROR: not a file: ${rel}`;
-
   let text: string;
   try {
-    text = fs.readFileSync(abs, 'utf8');
+    // Open first, then prove the handle is the verified file (no check-then-open window).
+    const handle = await openVerified(ctx.root, rel);
+    try {
+      text = await handle.readFile({ encoding: 'utf8' });
+    } finally {
+      await handle.close();
+    }
   } catch (e) {
+    if (e instanceof PathEscapeError) {
+      ctx.logger.log('tool_denied', { tool: 'read_file', path: rel, reason: 'escape' });
+      return `ERROR: ${e.message}`;
+    }
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return `ERROR: file not found: ${rel}`;
     return `ERROR: ${(e as Error).message}`;
   }
   const red = redact(text);
@@ -276,6 +298,15 @@ async function requestWriteTool(args: Record<string, unknown>, ctx: ToolContext)
   }
   const diff = unifiedDiff(oldContent, newContent, rel, rel);
 
+  const reason = args.reason ? String(args.reason) : undefined;
+
+  // Large changes are routed to the project owner by the audit instead of
+  // going straight to the approval queue.
+  if (ctx.proposalGate) {
+    const gate = await ctx.proposalGate({ path: rel, diff, oldContent, newContent, baseFileHash, reason });
+    if (gate.route === 'handled') return gate.message;
+  }
+
   const payload: WriteFilePayload = {
     kind: 'write_file',
     path: rel,
@@ -291,7 +322,7 @@ async function requestWriteTool(args: Record<string, unknown>, ctx: ToolContext)
     role: ctx.role,
     findingId: ctx.findingId,
     payload,
-    reason: args.reason ? String(args.reason) : undefined,
+    reason,
   });
 
   const d = await decision;

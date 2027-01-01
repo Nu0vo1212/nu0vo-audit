@@ -36,7 +36,7 @@ function validateConfig(name: string, cfg: ProviderConfig): void {
 }
 
 export function createProvider(name: string, cfg: ProviderConfig): Provider {
-  if (cfg.type === 'fake') return new FakeProvider(name, cfg.script);
+  if (cfg.type === 'fake') return new FakeProvider(name, cfg.script, cfg.fakeOptions);
   if (cfg.type === 'openai-compat') {
     validateConfig(name, cfg);
     return createOpenAICompatProvider(name, cfg);

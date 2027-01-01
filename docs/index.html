@@ -101,8 +101,8 @@
   </div>
 
   <div class="stats">
-    <div class="stat reveal" data-count="98"><div class="stat-value">98</div><div class="stat-label">自动化测试</div></div>
-    <div class="stat reveal" data-count="12"><div class="stat-value">12</div><div class="stat-label">MCP 工具</div></div>
+    <div class="stat reveal" data-count="115"><div class="stat-value">115</div><div class="stat-label">自动化测试</div></div>
+    <div class="stat reveal" data-count="15"><div class="stat-value">15</div><div class="stat-label">MCP 工具</div></div>
     <div class="stat reveal" data-count="4"><div class="stat-value">4</div><div class="stat-label">子模型工具</div></div>
     <div class="stat reveal" data-count="0"><div class="stat-value">0</div><div class="stat-label">运行时依赖</div></div>
   </div>
@@ -334,6 +334,27 @@ pending ──reject──► rejected                              approved
                                                                  ▼
                                                               applied ── revert ──► reverted</code></pre>
 
+  <h2>大改动交给用户决定</h2>
+  <p>子模型找问题、提修复，主模型审批。改动超过 <code>userDecisionLines</code>（默认 40 个改动行）时审批权上移给项目所有者。</p>
+  <ol>
+    <li>提案不进审批队列，记为一条决策 <code>dec_…</code>，finding 状态变成 <code>needs-user</code>，审计照常结束。</li>
+    <li>主模型调用 <code>list_decisions</code>，每条决策带四样东西：
+      <ul>
+        <li><strong>问题</strong>：<code>problem</code>（标题、级别、类别、行号、证据、解释）</li>
+        <li><strong>改动大小</strong>：<code>changeSize</code>（增 / 删行数、新内容字节数）</li>
+        <li><strong>改动内容</strong>：<code>changeContent</code>（完整 unified diff）</li>
+        <li><strong>改动原因</strong>：<code>reason</code>（fixer 给的理由）</li>
+      </ul>
+    </li>
+    <li>主模型原样呈现给用户，用户三选一：<strong>修改</strong>（<code>decide_fix</code> 的 <code>apply</code>，写入并走同样的过期校验、留审批记录、可 <code>revert</code>）／<strong>不改</strong>（<code>skip</code>）／<strong>其他</strong>（<code>custom</code> + 用户原话，fixer 带着这句话重跑；改小了直接写入，仍然过大就再生成一条决策）。</li>
+    <li>阈值以内的改动仍走主模型审批；主模型也可以主动把某个待审批的写入升级：<code>escalate_fix({ requestId })</code>。</li>
+  </ol>
+  <pre><code>list_decisions({ auditId, status: 'pending' })
+→ 逐条呈现：问题 / 改动大小 / 改动内容 / 改动原因
+→ 用户：修改 | 不改 | 其他（自己写意见）
+→ decide_fix({ decisionId, choice: 'apply' | 'skip' | 'custom', note })</code></pre>
+  <p>JSON 与 Markdown 报告都带 <code>decisions</code> 段；<code>get_status</code> 的 <code>progress.pendingDecisions</code> 给出待决策数量。</p>
+
   <h2>审批准则（摘自 SKILL.md）</h2>
   <ol>
     <li><strong>只看原文</strong>：依据 <code>payload.diff</code> 或 <code>payload.command</code> 判断，<code>reason</code> 不可作为批准依据。</li>
@@ -360,7 +381,7 @@ pending ──reject──► rejected                              approved
 <!-- ============ MCP tools ============ -->
 <section class="page" id="page-tools" hidden>
   <h1>MCP 工具</h1>
-  <p class="lead">12 个工具，stdio JSON-RPC 2.0。子模型工具列表里没有 approve / reject / start_audit / get_status。</p>
+  <p class="lead">15 个工具，stdio JSON-RPC 2.0。子模型工具列表里没有 approve / reject / start_audit / get_status。</p>
 
   <div class="table-wrap reveal">
     <table>
@@ -368,7 +389,7 @@ pending ──reject──► rejected                              approved
       <tbody>
         <tr><td><code>start_audit</code></td><td>启动审计，返回 <code>auditId</code>；可传 <code>waitMs</code>、<code>scope</code>、<code>resume</code>、<code>contextFile</code></td></tr>
         <tr><td><code>get_status</code></td><td>状态、进度、token 用量、预算、待审批数量、复核结论计数</td></tr>
-        <tr><td><code>get_findings</code></td><td>发现列表 + 未覆盖（预算/缓存/忽略/二进制/过大/错误）文件清单</td></tr>
+        <tr><td><code>get_findings</code></td><td>发现列表 + 未覆盖（预算/缓存/忽略/二进制/过大/错误）文件清单；<code>limit</code> / <code>offset</code> 分页</td></tr>
         <tr><td><code>list_pending</code></td><td>待审批申请，含完整 diff 或完整命令原文</td></tr>
         <tr><td><code>approve</code></td><td>批准申请，必须原样回传 <code>contentHash</code></td></tr>
         <tr><td><code>reject</code></td><td>拒绝申请，可附理由</td></tr>
@@ -403,10 +424,10 @@ pending ──reject──► rejected                              approved
         <tr><td><code>models</code></td><td>—</td><td><code>scout</code> / <code>reviewer</code> / <code>fixer</code> 的模型引用</td></tr>
         <tr><td><code>concurrency</code></td><td><code>4</code></td><td>并发模型调用上限</td></tr>
         <tr><td><code>maxStepsPerAgent</code></td><td><code>12</code></td><td>单个子模型循环步数上限</td></tr>
-        <tr><td><code>tokenBudget</code></td><td><code>200000</code></td><td>token 预算上限；<code>0</code> 表示不限</td></tr>
+        <tr><td><code>tokenBudget</code></td><td><code>1000000</code></td><td>token 预算上限；<code>0</code> 表示不限</td></tr>
         <tr><td><code>approvalTimeoutMs</code></td><td><code>300000</code></td><td>审批超时，超时按拒绝处理</td></tr>
         <tr><td><code>maxFixFindings</code></td><td><code>10</code></td><td>最多修复多少个发现</td></tr>
-        <tr><td><code>maxFileBytes</code></td><td><code>512 * 1024</code></td><td>超过则跳过并标记 <code>too-large</code></td></tr>
+        <tr><td><code>maxFileBytes</code></td><td><code>512 * 1024</code></td><td>超过则跳过并标记 <code>too-large</code>；低于上限但超过提示窗口（60k 字符）的文件按行分段审计，行号自动换算</td></tr>
         <tr><td><code>commandTimeoutMs</code></td><td><code>120000</code></td><td>命令执行超时</td></tr>
         <tr><td><code>scrubEnv</code></td><td><code>true</code></td><td>子进程剔除 <code>*_KEY/*_TOKEN/*_SECRET/*_PASSWORD</code> 等环境变量</td></tr>
         <tr><td><code>include</code> / <code>exclude</code></td><td><code>['**/*']</code> / 默认排除 <code>node_modules</code>、<code>.git</code>、<code>.nu0vo</code>、<code>dist</code>、<code>build</code>、<code>coverage</code></td><td>文件筛选 glob</td></tr>
@@ -569,7 +590,7 @@ audit.exportJson()       // → { path: "&lt;root&gt;/.nu0vo/reports/&lt;auditId
   <pre><code class="language-powershell">npm run typecheck   # tsc --noEmit
 npm test            # node --test</code></pre>
 
-  <p>本次结果：<strong>类型检查 0 错误，98 项测试通过，0 失败</strong>（Windows 11 + Node 24.19.0）。CI（<code>.github/workflows/ci.yml</code>）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令。</p>
+  <p>本次结果：<strong>类型检查 0 错误，115 项测试通过，0 失败</strong>（Windows 11 + Node 24.19.0）。CI（<code>.github/workflows/ci.yml</code>）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令。</p>
 
   <h2>覆盖</h2>
   <ul>
@@ -615,12 +636,12 @@ npm test            # node --test</code></pre>
 
   <h2>硬性上限与已知取舍</h2>
   <ul>
-    <li><strong>单文件上限</strong>：超过 <code>maxFileBytes</code>（默认 512KB）的文件跳过，标记 <code>too-large</code>。</li>
-    <li><strong>命令输出截断</strong>：64KB，超出标记 <code>truncated</code>。</li>
-    <li><strong>MCP 单行上限</strong>：stdin 一行最大 4MB，超长丢弃并返回 <code>-32700 line too long</code>。</li>
+    <li><strong>单文件上限</strong>：超过 <code>maxFileBytes</code>（默认 512KB）的文件跳过并标记 <code>too-large</code>。低于上限但超过提示窗口（60,000 字符）的文件按行分段审计（每段标 <code>part i/n, lines A-B</code>，行号换算回绝对行号）；超过提示窗口的文件只报不修，<code>skipped</code> 里写明原因。</li>
+    <li><strong>命令输出截断</strong>：保留头 32KB + 尾 32KB，中间一行 <code>… N bytes omitted …</code>，标记 <code>truncated</code>（失败原因在尾部，尾部必须留）。</li>
+    <li><strong>MCP 单行上限</strong>：stdin 一行最大 4MB，超长丢弃并返回 <code>-32700 line too long</code>；响应超过 400,000 字符时替换为提示（改用 <code>get_findings</code> 的 <code>limit</code>/<code>offset</code> 分页，或用 <code>export_report</code> 落盘），<code>get_report</code> / <code>export_report</code> 超限时返回落盘路径与摘要。</li>
     <li><strong>MCP 并发上限</strong>：在途请求最多 64，超出返回 <code>-32000</code>。</li>
-    <li><strong>单 agent 步数</strong>：<code>maxStepsPerAgent</code> 默认 12，<code>maxFixFindings</code> 默认 10，<code>tokenBudget</code> 默认 200000（<code>0</code> 为不限）——可调，但超限即停止。</li>
-    <li><strong>已知取舍（保留未改）</strong>：<code>fake</code> provider 在内存中保留全部请求（测试断言依赖）；<code>resolveInRoot</code> 返回词法路径后再做文件操作，存在 TOCTOU 窗口。</li>
+    <li><strong>单 agent 步数</strong>：<code>maxStepsPerAgent</code> 默认 12，<code>maxFixFindings</code> 默认 10，<code>tokenBudget</code> 默认 1000000（<code>0</code> 为不限）——可调，但超限即停止；<code>userDecisionLines</code> 默认 40（<code>0</code> 关闭大改动门禁）。</li>
+    <li><strong>读路径 TOCTOU 已关闭</strong>：<code>openVerified</code> 先打开文件句柄，再比对句柄与已校验 realpath 的 <code>dev</code>/<code>ino</code>，换链接的窗口消失。写路径仍是“校验哈希 → 落盘”，靠 approval 的 stale 校验与 <code>revert</code> 兜底。<code>fake</code> provider 默认保留请求供测试断言，可用 <code>fakeOptions: { keepRequests: false }</code> 或 <code>maxRetained</code> 限制。</li>
   </ul>
 
   <h2>许可证</h2>

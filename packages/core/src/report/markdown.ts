@@ -110,5 +110,31 @@ export function renderMarkdownReport(report: AuditReport): string {
     out.push('');
   }
 
+  const decisions = report.decisions ?? [];
+  out.push(`## Decisions for the project owner (${decisions.length})`);
+  out.push('');
+  if (decisions.length === 0) {
+    out.push('None.');
+    out.push('');
+  } else {
+    for (const d of decisions) {
+      out.push(`### ${d.id} — ${cell(d.problem.title)} (${d.problem.severity})`);
+      out.push('');
+      out.push(`- status: ${d.status}`);
+      out.push(`- file: \`${d.file}${d.problem.line ? `:${d.problem.line}` : ''}\``);
+      out.push(`- finding: \`${d.findingId}\``);
+      out.push(
+        `- change size: ${d.changeSize.lines} lines (+${d.changeSize.added}/-${d.changeSize.removed}), ${d.changeSize.bytes} bytes of new content`,
+      );
+      out.push(`- reason: ${cell(d.reason)}`);
+      if (d.userNote) out.push(`- owner note: ${cell(d.userNote)}`);
+      out.push('');
+      out.push('Change:');
+      out.push('');
+      out.push(fence(d.changeContent));
+      out.push('');
+    }
+  }
+
   return out.join('\n');
 }

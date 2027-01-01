@@ -98,8 +98,58 @@ export function resolveInRoot(root: string, input: string): string {
   return abs;
 }
 
-/** Relative posix path from root, or throws if outside (lexical + realpath). */
-export function relativeInRoot(root: string, abs: string): string {
+/**
+ * Open a file inside `root` and prove the handle still points at the file the
+ * path resolved to. `resolveInRoot` returns a lexical path, so a link swapped
+ * between the check and the open would otherwise be read. Comparing the opened
+ * handle's dev/ino with the verified real path closes that window: a swap can
+ * only pass if both point at the same inode.
+ */
+export async function openVerified(root: string, input: string): Promise<fs.promises.FileHandle> {
+  const abs = resolveInRoot(root, input);
+  const real = safeRealpath(abs);
+  const handle = await fs.promises.open(abs, 'r');
+  try {
+    const [handleStat, pathStat] = await Promise.all([handle.stat(), fs.promises.stat(real)]);
+    if (handleStat.dev !== pathStat.dev || handleStat.ino !== pathStat.ino) {
+      throw new PathEscapeError(`path changed while opening: ${input}`);
+    }
+    if (!handleStat.isFile()) {
+      throw new PathEscapeError(`not a regular file: ${input}`);
+    }
+    return handle;
+  } catch (e) {
+    await handle.close().catch(() => {});
+    throw e;
+  }
+}
+
+/** Synchronous variant of {@link openVerified}; the caller closes the fd. */
+export function openVerifiedSync(root: string, input: string): { fd: number; stat: fs.Stats } {
+  const abs = resolveInRoot(root, input);
+  const real = safeRealpath(abs);
+  const fd = fs.openSync(abs, 'r');
+  try {
+    const handleStat = fs.fstatSync(fd);
+    const pathStat = fs.statSync(real);
+    if (handleStat.dev !== pathStat.dev || handleStat.ino !== pathStat.ino) {
+      throw new PathEscapeError(`path changed while opening: ${input}`);
+    }
+    if (!handleStat.isFile()) {
+      throw new PathEscapeError(`not a regular file: ${input}`);
+    }
+    return { fd, stat: handleStat };
+  } catch (e) {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // ignore
+    }
+    throw e;
+  }
+}
+
+/** Relative posix path from root, or throws if outside (lexical + realpath). */export function relativeInRoot(root: string, abs: string): string {
   const absRoot = path.resolve(root);
   const target = path.resolve(abs);
   const rel = path.relative(absRoot, target);

@@ -3,7 +3,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startAudit } from '../../core/src/audit.ts';
 import type { AuditRun } from '../../core/src/audit.ts';
-import type { AuditConfig, AuditScope, Finding, ModelRef, ProviderConfig, Role, Severity } from '../../core/src/types.ts';
+import type {
+  AuditConfig,
+  AuditScope,
+  DecisionChoice,
+  DecisionRequest,
+  Finding,
+  ModelRef,
+  ProviderConfig,
+  Role,
+  Severity,
+} from '../../core/src/types.ts';
 
 export interface McpRequest {
   jsonrpc: '2.0';
@@ -21,6 +31,8 @@ export interface McpResponse {
 
 const SERVER_INFO = { name: 'nu0vo-audit-mcp', version: '0.1.0' };
 const DEFAULT_PROTOCOL = '2024-11-05';
+/** Characters a single response may carry before it is replaced by a notice. */
+const MAX_RESPONSE_CHARS = 400_000;
 
 const SKILL_PATH = path.resolve(fileURLToPath(new URL('../../../SKILL.md', import.meta.url)));
 
@@ -64,6 +76,7 @@ export const TOOL_LIST = [
         maxFixFindings: { type: 'integer' },
         commandTimeoutMs: { type: 'integer' },
         maxFileBytes: { type: 'integer' },
+        userDecisionLines: { type: 'integer', description: 'Changed lines above which a fix is handed to the project owner as a decision (default 40, 0 disables)' },
         scrubEnv: { type: 'boolean' },
         cacheDir: { type: 'string' },
         logDir: { type: 'string' },
@@ -103,7 +116,9 @@ export const TOOL_LIST = [
         auditId: { type: 'string' },
         severity: { type: 'array', items: { type: 'string', enum: ['critical', 'high', 'medium', 'low', 'info'] } },
         file: { type: 'string' },
-        status: { type: 'string', enum: ['open', 'fix-proposed', 'fix-applied', 'fix-rejected'] },
+        status: { type: 'string', enum: ['open', 'fix-proposed', 'fix-applied', 'fix-rejected', 'needs-user'] },
+        limit: { type: 'integer', description: 'Page size (default 200)' },
+        offset: { type: 'integer', description: 'Page offset (default 0)' },
       },
       required: ['auditId'],
     },
@@ -144,6 +159,46 @@ export const TOOL_LIST = [
     },
   },
   {
+    name: 'list_decisions',
+    description:
+      'List fix proposals that are too large to approve directly. Each decision carries the problem, the change size, the full diff and the reason. Show all four to the project owner and ask: apply / skip / custom instructions.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        auditId: { type: 'string' },
+        status: { type: 'string', enum: ['pending', 'applied', 'skipped', 'custom'] },
+      },
+    },
+  },
+  {
+    name: 'decide_fix',
+    description:
+      'Answer a decision from list_decisions. choice "apply" writes the proposed change, "skip" leaves the code untouched, "custom" re-runs the fixer with note as the owner\'s instructions.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        auditId: { type: 'string' },
+        decisionId: { type: 'string' },
+        choice: { type: 'string', enum: ['apply', 'skip', 'custom'] },
+        note: { type: 'string' },
+      },
+      required: ['decisionId', 'choice'],
+    },
+  },
+  {
+    name: 'escalate_fix',
+    description:
+      'Hand a pending write approval to the project owner as a decision instead of approving it yourself. Use it when you judge the change too large or too risky to decide alone.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        auditId: { type: 'string' },
+        requestId: { type: 'string' },
+        note: { type: 'string' },
+      },
+      required: ['requestId'],
+    },
+  },  {
     name: 'get_report',
     description:
       'Get the full audit report including skipped files, approvals and token usage. format "markdown" renders the report and writes it to the reports directory.',
@@ -305,11 +360,37 @@ export class McpServer {
     return undefined;
   }
 
+  /**
+   * Responses share the 4 MB line budget with requests; a single oversized
+   * line would break the client. Anything above the cap is replaced by an
+   * explicit notice pointing at pagination or the on-disk report.
+   */
   private textResult(value: unknown, isError = false) {
+    const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+    if (text.length > MAX_RESPONSE_CHARS) {
+      const notice = {
+        truncated: true,
+        totalChars: text.length,
+        limit: MAX_RESPONSE_CHARS,
+        hint: 'Response exceeded the MCP line budget. Use get_findings with limit/offset, or export_report to write the full report to disk.',
+        preview: text.slice(0, 1000),
+      };
+      return {
+        content: [{ type: 'text', text: JSON.stringify(notice, null, 2) }],
+        ...(isError ? { isError: true } : {}),
+      };
+    }
     return {
-      content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }],
+      content: [{ type: 'text', text }],
       ...(isError ? { isError: true } : {}),
     };
+  }
+
+  private findAuditByDecision(decisionId: string): AuditRun | undefined {
+    for (const run of this.audits.values()) {
+      if (run.listDecisions().some((d) => d.id === decisionId)) return run;
+    }
+    return undefined;
   }
 
   private async callTool(name: string, args: Record<string, unknown>) {
@@ -333,6 +414,7 @@ export class McpServer {
             maxFixFindings: typeof args.maxFixFindings === 'number' ? args.maxFixFindings : undefined,
             commandTimeoutMs: typeof args.commandTimeoutMs === 'number' ? args.commandTimeoutMs : undefined,
             maxFileBytes: typeof args.maxFileBytes === 'number' ? args.maxFileBytes : undefined,
+            userDecisionLines: typeof args.userDecisionLines === 'number' ? args.userDecisionLines : undefined,
             scrubEnv: typeof args.scrubEnv === 'boolean' ? args.scrubEnv : undefined,
             cacheDir: asString(args.cacheDir),
             logDir: asString(args.logDir),
@@ -367,7 +449,9 @@ export class McpServer {
           const severity = asStringArray(args.severity) as Severity[] | undefined;
           const file = asString(args.file);
           const status = asString(args.status) as Finding['status'] | undefined;
-          return this.textResult(run.getFindings({ severity, file, status }));
+          const limit = typeof args.limit === 'number' ? args.limit : undefined;
+          const offset = typeof args.offset === 'number' ? args.offset : undefined;
+          return this.textResult(run.getFindings({ severity, file, status, limit, offset }));
         }
 
         case 'list_pending': {
@@ -402,12 +486,76 @@ export class McpServer {
           return this.textResult(res);
         }
 
+        case 'list_decisions': {
+          const auditId = asString(args.auditId);
+          const status = asString(args.status) as DecisionRequest['status'] | undefined;
+          if (auditId) {
+            const run = this.resolveAudit(auditId);
+            return this.textResult({ decisions: run.listDecisions({ status }) });
+          }
+          const all: DecisionRequest[] = [];
+          for (const run of this.audits.values()) all.push(...run.listDecisions({ status }));
+          return this.textResult({ decisions: all });
+        }
+
+        case 'decide_fix': {
+          const decisionId = asString(args.decisionId);
+          const choice = asString(args.choice);
+          if (!decisionId || !choice) {
+            return this.textResult({ ok: false, error: 'decisionId and choice are required' }, true);
+          }
+          if (choice !== 'apply' && choice !== 'skip' && choice !== 'custom') {
+            return this.textResult({ ok: false, error: 'choice must be apply, skip or custom' }, true);
+          }
+          const run = this.findAuditByDecision(decisionId);
+          if (!run) return this.textResult({ ok: false, error: 'unknown_decision' });
+          const res = await run.decide(decisionId, choice as DecisionChoice, asString(args.note));
+          return this.textResult(res);
+        }
+
+        case 'escalate_fix': {
+          const requestId = asString(args.requestId);
+          if (!requestId) return this.textResult({ ok: false, error: 'requestId is required' }, true);
+          const run = this.findAuditByRequest(requestId);
+          if (!run) return this.textResult({ ok: false, error: 'unknown_request' });
+          const res = await run.escalateApproval(requestId, asString(args.note));
+          return this.textResult(res);
+        }
         case 'get_report': {
           const run = this.resolveAudit(args.auditId);
           const format = asString(args.format) ?? 'json';
-          if (format === 'markdown') return this.textResult(run.exportMarkdown());
+          if (format === 'markdown') {
+            const out = run.exportMarkdown();
+            if (out.markdown.length > MAX_RESPONSE_CHARS) {
+              return this.textResult({
+                truncated: true,
+                path: out.path,
+                chars: out.markdown.length,
+                hint: 'The report was written to disk; read the file for the full markdown.',
+              });
+            }
+            return this.textResult(out);
+          }
           if (format !== 'json') return this.textResult({ error: 'format must be json or markdown' }, true);
-          return this.textResult(run.buildReport());
+          const report = run.buildReport();
+          const text = JSON.stringify(report, null, 2);
+          if (text.length > MAX_RESPONSE_CHARS) {
+            const saved = run.exportJson();
+            return this.textResult({
+              truncated: true,
+              path: saved.path,
+              chars: text.length,
+              summary: {
+                auditId: report.auditId,
+                state: report.state,
+                findings: report.findings.length,
+                skipped: report.skipped.length,
+                decisions: report.decisions.length,
+              },
+              hint: 'Use get_findings with limit/offset for the findings, or read the JSON file on disk.',
+            });
+          }
+          return this.textResult(report);
         }
 
         case 'revalidate': {
@@ -419,8 +567,21 @@ export class McpServer {
         case 'export_report': {
           const run = this.resolveAudit(args.auditId);
           const format = asString(args.format) ?? 'markdown';
-          if (format === 'json') return this.textResult(run.exportJson());
-          if (format === 'markdown') return this.textResult(run.exportMarkdown());
+          if (format === 'json') {
+            const out = run.exportJson();
+            const text = JSON.stringify(out, null, 2);
+            if (text.length > MAX_RESPONSE_CHARS) {
+              return this.textResult({ truncated: true, path: out.path, chars: text.length });
+            }
+            return this.textResult(out);
+          }
+          if (format === 'markdown') {
+            const out = run.exportMarkdown();
+            if (out.markdown.length > MAX_RESPONSE_CHARS) {
+              return this.textResult({ truncated: true, path: out.path, chars: out.markdown.length });
+            }
+            return this.textResult(out);
+          }
           return this.textResult({ error: 'format must be markdown or json' }, true);
         }
 

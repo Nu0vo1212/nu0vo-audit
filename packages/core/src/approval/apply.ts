@@ -27,8 +27,55 @@ export interface RunResult {
 }
 
 const OUTPUT_CAP = 64 * 1024;
+/** Head kept on truncation; the rest of the budget goes to the tail. */
+const HEAD_CAP = OUTPUT_CAP / 2;
+const TAIL_CAP = OUTPUT_CAP - HEAD_CAP;
 /** After a timeout kill, wait this long for stdio to close before resolving anyway. */
 const KILL_GRACE_MS = 1500;
+
+/**
+ * Keeps the first HEAD_CAP bytes and the last TAIL_CAP bytes of a stream.
+ * Failures print their summary at the end (stack traces, test totals, tsc
+ * error lists), so dropping the tail loses the most useful part.
+ */
+interface CappedStream {
+  push(chunk: Buffer): void;
+  text(): string;
+  isTruncated(): boolean;
+}
+
+function cappedStream(): CappedStream {
+  const head: Buffer[] = [];
+  let headLen = 0;
+  let tail: Buffer = Buffer.alloc(0);
+  let total = 0;
+  return {
+    push(chunk: Buffer) {
+      total += chunk.length;
+      let rest = chunk;
+      if (headLen < HEAD_CAP) {
+        const room = HEAD_CAP - headLen;
+        const part = rest.length > room ? rest.subarray(0, room) : rest;
+        head.push(part);
+        headLen += part.length;
+        rest = rest.subarray(part.length);
+      }
+      if (rest.length > 0) {
+        tail = tail.length === 0 ? rest : Buffer.concat([tail, rest]);
+        if (tail.length > TAIL_CAP) tail = tail.subarray(tail.length - TAIL_CAP);
+      }
+    },
+    text() {
+      const h = Buffer.concat(head);
+      if (total <= OUTPUT_CAP) return Buffer.concat([h, tail]).toString('utf8');
+      const omitted = total - OUTPUT_CAP;
+      return `${h.toString('utf8')}\n… [${omitted} bytes omitted] …\n${tail.toString('utf8')}`;
+    },
+    isTruncated() {
+      return total > OUTPUT_CAP;
+    },
+  };
+}
 
 /** Run a command through PowerShell 7 only. Never rewrites the command text. */
 export function runPwsh(
@@ -46,27 +93,12 @@ export function runPwsh(
       detached: process.platform !== 'win32',
     });
 
-    const outChunks: Buffer[] = [];
-    const errChunks: Buffer[] = [];
-    let outLen = 0;
-    let errLen = 0;
-    let truncated = false;
+    const out = cappedStream();
+    const err = cappedStream();
     let timedOut = false;
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
     let grace: NodeJS.Timeout | undefined;
-
-    const push = (chunks: Buffer[], len: number, chunk: Buffer): number => {
-      if (len >= OUTPUT_CAP) {
-        truncated = true;
-        return len;
-      }
-      const room = OUTPUT_CAP - len;
-      const part = chunk.length > room ? chunk.subarray(0, room) : chunk;
-      if (chunk.length > room) truncated = true;
-      chunks.push(part);
-      return len + part.length;
-    };
 
     const finish = (exitCode: number | null) => {
       if (settled) return;
@@ -76,19 +108,19 @@ export function runPwsh(
       child.stdout?.destroy();
       child.stderr?.destroy();
       resolve({
-        stdout: Buffer.concat(outChunks).toString('utf8'),
-        stderr: Buffer.concat(errChunks).toString('utf8'),
+        stdout: out.text(),
+        stderr: err.text(),
         exitCode,
         timedOut,
-        truncated,
+        truncated: out.isTruncated() || err.isTruncated(),
       });
     };
 
     child.stdout.on('data', (d: Buffer) => {
-      outLen = push(outChunks, outLen, d);
+      out.push(d);
     });
     child.stderr.on('data', (d: Buffer) => {
-      errLen = push(errChunks, errLen, d);
+      err.push(d);
     });
 
     const killTree = () => {
@@ -126,8 +158,8 @@ export function runPwsh(
     }, timeoutMs);
     if (typeof (timer as any).unref === 'function') (timer as any).unref();
 
-    child.on('error', (err) => {
-      errLen = push(errChunks, errLen, Buffer.from(String(err)));
+    child.on('error', (err2) => {
+      err.push(Buffer.from(String(err2)));
       finish(null);
     });
     child.on('close', (code) => finish(code));

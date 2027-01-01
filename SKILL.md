@@ -23,10 +23,13 @@
 |---|---|
 | `start_audit` | 启动审计，返回 `auditId`；可传 `scope` / `resume` / `contextFile` |
 | `get_status` | 状态、进度、token 用量、待审批数量、复核结论计数 |
-| `get_findings` | 发现列表 + 未覆盖（预算/缓存）文件清单 |
+| `get_findings` | 发现列表 + 未覆盖（预算/缓存）文件清单；`limit` / `offset` 分页 |
 | `list_pending` | 待审批申请（含完整 diff / 完整命令原文） |
 | `approve` | 批准申请，必须原样回传 `contentHash` |
 | `reject` | 拒绝申请，可附理由 |
+| `list_decisions` | 大改动提案：问题、改动大小、改动内容、改动原因 |
+| `decide_fix` | 回答决策：`apply` / `skip` / `custom`（附用户原话） |
+| `escalate_fix` | 把某个待审批的写入升级为交给用户决定 |
 | `get_report` | 完整报告；`format: "markdown"` 渲染并写入报告目录 |
 | `revalidate` | 复核已有发现，给出 `confirmed` / `false-positive` / `fixed` |
 | `export_report` | 报告写成 Markdown 或 JSON，返回路径与内容 |
@@ -52,11 +55,12 @@
 ## 4. 典型流程
 
 ```
-start_audit({ root: "<项目路径>", models: { scout, reviewer, fixer }, tokenBudget: 200000 })
+start_audit({ root: "<项目路径>", models: { scout, reviewer, fixer }, tokenBudget: 1000000 })
 → 轮询 get_status 直到 state 为 running/awaiting_approval/completed
 → list_pending({ auditId })
 → 对每条：读 payload 原文 → approve({ requestId, contentHash }) 或 reject({ requestId, reason })
 → 重复直到 state === 'completed'
+→ list_decisions({ auditId }) 取出大改动决策，按第 4.2 节逐条问用户
 → get_findings({ auditId }) 查看结果与未覆盖清单
 → 可选：revalidate({ auditId }) → export_report({ auditId, format: 'markdown' })
 ```
@@ -69,6 +73,23 @@ start_audit({ root: "<项目路径>", models: { scout, reviewer, fixer }, tokenB
 - 没有 git 时自动回退：每次完成的审计都会写文件哈希快照（`<root>/.nu0vo/snapshots/snap_*.json`）。`working` 对比最新快照；`ref` 可以写快照 id 或产出它的 auditId；两者都没有时 `working` 覆盖全部文件，`ref` 以 `failed` 结束并说明原因。报告的 `scopeSource` 说明本次用的是 `git` 还是 `snapshot`。
 - `resume: true`：文件哈希没变的文件直接复用上次的记录（`reviewed` 跳过 scout+review，`scouted` 只跳过 scout）。换模型不影响复用。中断后重跑同一条命令即可续跑。
 - `contextFile: "INFO.md"`：上下文文件，相对项目根或绝对路径均可，内容完整传入（上限 `maxContextBytes`，默认 1 MiB，超出报错；文件缺失或不可读同样报错）。内容以带随机 nonce 的围栏放进 user 消息、不进 system 提示词，注入前脱敏。
+
+## 4.2 大改动：交给用户决定
+
+改动超过 `userDecisionLines`（默认 40 个改动行）的修复提案不会进审批队列，而是变成一条决策（`dec_…`），finding 状态为 `needs-user`，审计照常结束。**每条待决策都必须交给用户，不要自己拍板。**
+
+1. `list_decisions({ auditId, status: 'pending' })` 拉取决策。
+2. 每条按下面四项原样呈现给用户：
+   - **问题**：`problem.title`、`problem.severity`、`problem.category`、`problem.line`、`problem.evidence`、`problem.explanation`
+   - **改动大小**：`changeSize.lines`（`+added / -removed`）、`changeSize.bytes`
+   - **改动内容**：`changeContent`（完整 unified diff，不要节选）
+   - **改动原因**：`reason`
+3. 给用户三个选项：**修改** / **不改** / **其他（用户自己写意见）**。
+4. 按用户回答调用 `decide_fix`：
+   - 修改 → `{ decisionId, choice: 'apply' }`：写入文件，走同样的过期校验，留下审批记录，可用 `revert` 撤销。
+   - 不改 → `{ decisionId, choice: 'skip', note? }`：代码不动，finding 记 `fix-rejected`。
+   - 其他 → `{ decisionId, choice: 'custom', note: '<用户原话>' }`：fixer 带着这句话重跑；改小了直接写入，仍然过大就生成新决策，回到第 1 步。
+5. 阈值以内的改动仍按第 3 节审批。你自己觉得某个待审批的写入太大或太冒险时，用 `escalate_fix({ requestId, note? })` 把它升级为决策，再走上面的流程。
 
 ## 5. 报告中的未覆盖文件
 

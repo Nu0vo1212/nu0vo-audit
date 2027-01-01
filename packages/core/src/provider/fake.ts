@@ -13,21 +13,37 @@ interface EntryState {
   used: number;
 }
 
+export interface FakeProviderOptions {
+  /** Keep request bodies so tests can assert on them (default true). */
+  keepRequests?: boolean;
+  /** Oldest retained requests are dropped beyond this many (default 5000). */
+  maxRetained?: number;
+}
+
 export class FakeProvider implements Provider {
   readonly name: string;
   readonly requests: ModelRequest[] = [];
   private states: EntryState[];
   private defaultContent: string;
   private callCounter = 0;
+  private keepRequests: boolean;
+  private maxRetained: number;
 
-  constructor(name: string, script: FakeScript = {}) {
+  constructor(name: string, script: FakeScript = {}, opts: FakeProviderOptions = {}) {
     this.name = name;
     this.states = (script.entries ?? []).map((entry) => ({ entry, used: 0 }));
     this.defaultContent = script.defaultContent ?? '';
+    this.keepRequests = opts.keepRequests ?? true;
+    this.maxRetained = Math.max(1, opts.maxRetained ?? 5000);
   }
 
   async chat(req: ModelRequest): Promise<ModelResponse> {
-    this.requests.push(req);
+    if (this.keepRequests) {
+      this.requests.push(req);
+      if (this.requests.length > this.maxRetained) {
+        this.requests.splice(0, this.requests.length - this.maxRetained);
+      }
+    }
     const haystack = req.messages.map((m) => m.content).join('\n');
     const state = this.states.find((s) => {
       const m = s.entry.match;

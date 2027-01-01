@@ -8,7 +8,7 @@ npm test            # node --test
 npm run build       # 编译到 dist/
 ```
 
-本次结果：**类型检查 0 错误，98 项测试通过，0 失败**（Windows 11 + Node 24.19.0）。
+本次结果：**类型检查 0 错误，115 项测试通过，0 失败**（Windows 11 + Node 24.19.0）。
 
 另用真实 OpenAI 兼容端点（`deepseek-v4.1-flash`）跑过一次完整流程：扫描 → 复核 → 4 次写入申请 → 主模型批准 → 应用，4 个发现全部 `fix-applied`，最终文件同时保留 4 个修复（见下文"真实端点验证"）。
 
@@ -17,7 +17,7 @@ npm run build       # 编译到 dist/
 `npm pack` → 临时目录 `npm install <tarball>` → 验证：
 
 - `nu0vo-audit-mcp` bin 可执行（.cmd shim），`initialize` 握手返回正确 serverInfo
-- `tools/list` 返回 12 个工具，含 `revalidate` / `export_report` / `cancel_audit`
+- `tools/list` 返回 15 个工具，含 `revalidate` / `export_report` / `cancel_audit` / `list_decisions` / `decide_fix` / `escalate_fix`
 - `get_skill` 从安装目录读取 `SKILL.md`（2408 字符，`isError: false`）
 - `import { startAudit, FakeProvider, fileHash } from 'nu0vo-audit'` 可导入
 - 用安装后的包跑完整假模型审计：批准写入后文件被修改，报告 `completed`
@@ -54,7 +54,7 @@ node examples/real-audit.ts
 | `tests/stdio-mcp.test.ts` | 真实子进程 + stdio JSON-RPC：初始化、工具列表、`get_skill`、未知方法返回 -32601 |
 | `tests/backoff.test.ts` | 限流 429 指数退避重试后成功；超过重试次数抛错；非限流错误不重试；信号量并发上限 |
 | `tests/providers.test.ts` | 本地 HTTP mock 验证 OpenAI 兼容与 Anthropic 适配器的请求映射（messages/tools/tool_result/cache_control）与响应解析（tool_calls/tool_use/usage）；429 → RateLimitError（含 retry-after）；400 → ProviderError |
-| `tests/command.test.ts` | 真实 pwsh 7 执行：非零退出码与 stderr、多行输出顺序、输出 64KB 精确截断并标记 `truncated`、小输出不误标、超时杀进程、超时后子进程仍持有管道时不挂起（1.5s 宽限兜底）、cwd 生效、`scrubEnv` 剔除密钥环境变量且保留普通变量、`scrubEnv=false` 保留、退出码记录到日志 |
+| `tests/command.test.ts` | 真实 pwsh 7 执行：非零退出码与 stderr、多行输出顺序、输出超 64KB 时保头 32KB + 保尾 32KB 并插入 `… N bytes omitted …`、长输出尾部（失败标记行）仍保留、小输出不误标、超时杀进程、超时后子进程仍持有管道时不挂起（1.5s 宽限兜底）、cwd 生效、`scrubEnv` 剔除密钥环境变量且保留普通变量、`scrubEnv=false` 保留、退出码记录到日志 |
 | `tests/self-audit-fixes.test.ts` | 自审修复的回归：悬空符号链接逃逸被拒、仓内符号链接不能绕过 `isDenied`、未加引号的 assignment 脱敏、`*.env`/`.aws/credentials` 等拒绝项、`readAll` 跳过损坏行、`Backoff` 已 abort 立即停止、`Applier` 不写入经符号链接指向的受保护文件 |
 | `tests/low-fixes.test.ts` | low 修复回归：日志保留字段不可被调用方覆盖、退避等待不超过 `maxMs`、无 END 标记的 PEM 块被遮盖、Stripe/JWT/npm/GCP/GitLab token 被遮盖、provider 配置校验（baseUrl/apiKeyEnv/header 换行）、`relativeInRoot` 拒绝符号链接逃逸 |
 | `tests/finding-id.test.ts` | 稳定 finding ID：与行号/严重级别/状态/路径写法无关；同标题稳定去重；不同文件、不同标题、不同 projectId 得到不同 ID |
@@ -63,6 +63,8 @@ node examples/real-audit.ts
 | `tests/revalidate.test.ts` | 复核三态：`confirmed` / `fixed`（文件已变且不再报）/ `false-positive`；结论写入 finding 与文件记录；按 finding id 对齐（改标题但回传 id 仍确认；同类同行号不同标题不再误配）；重复复核读缓存（`cached` 计数、0 次模型调用），文件改动后缓存失效；审计进行中拒绝复核 |
 | `tests/report-export.test.ts` | Markdown/JSON 导出到 `.nu0vo/reports`；`contextFile` 以带 nonce 的围栏进 user 消息、不进 system 提示词；内容伪造围栏被拆；项目外路径照读；缺失或超限直接报错；模型伪造的越界 `file` 回落到被扫文件 |
 | `tests/mcp-v2.test.ts` | MCP 暴露 `revalidate` / `export_report`；`scope` 参数校验报错；`get_report(format=markdown)`、`export_report`、`revalidate` 全链路 |
+| `tests/user-decision.test.ts` | 大改动门禁：超过 `userDecisionLines` 的提案变成决策（问题 / 改动大小 / 改动内容 / 改动原因）而不是审批，文件不动、finding 记 `needs-user`；`apply` 经正常审批路径写入、`skip` 不动文件、`custom` 带用户原话重跑 fixer 并直接写入小改动、空 note 被拒；`escalateApproval` 把待审批转成决策；阈值内小改动仍走审批队列；MCP `list_decisions` / `decide_fix` / `escalate_fix` 全链路 |
+| `tests/large-file.test.ts` | 180k 字符文件按行分段审计：多段请求、`part i/n, lines A-B` 标签、finding 行号换算回绝对行号、日志记 `file_chunked`、不再出现截断提示；超过提示窗口的文件只报不修（`skipped` 写明 fixer 原因）；`get_findings` 分页；`openVerified` 读取并拒绝越界链接；`fake` provider 关闭 / 限制请求保留；默认预算 1,000,000 |
 | `tests/continuity.test.ts` | 换模型后 `resume` 仍复用（0 次模型调用、历史带 `resumed` 备注、原模型保留）；history 写 120 条读回仍 120 条；无 git 时 `working` 对比最新快照、`ref` 接受快照 id、无快照覆盖全部、未知 ref 明确失败 |
 
 ## 自审记录（人工执行，不在 `node --test` 内）

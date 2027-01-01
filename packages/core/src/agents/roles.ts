@@ -1,6 +1,7 @@
 import type { Finding, ModelRef, Provider, Role, Severity, ToolSchema, Usage } from '../types.ts';
 import type { ApprovalQueue } from '../approval/queue.ts';
 import type { AuditLogger } from '../logger.ts';
+import type { ProposalGateResult, WriteProposal } from '../tools/registry.ts';
 import type { Budget } from '../scheduler/budget.ts';
 import type { Semaphore } from '../scheduler/semaphore.ts';
 import type { Backoff } from '../scheduler/backoff.ts';
@@ -132,7 +133,11 @@ function toolContextFor(
   agentId: string,
   role: Role,
   findingId?: string,
-  extra?: { targetFile?: string; expectedFileHash?: string },
+  extra?: {
+    targetFile?: string;
+    expectedFileHash?: string;
+    proposalGate?: (p: WriteProposal) => ProposalGateResult | Promise<ProposalGateResult>;
+  },
 ) {
   return {
     root: rt.root,
@@ -145,6 +150,7 @@ function toolContextFor(
     commandTimeoutMs: rt.commandTimeoutMs,
     targetFile: extra?.targetFile,
     expectedFileHash: extra?.expectedFileHash,
+    proposalGate: extra?.proposalGate,
   };
 }
 
@@ -153,11 +159,12 @@ export async function runScout(
   agentId: string,
   file: string,
   content: string,
+  part?: string,
 ): Promise<Finding[]> {
   const { provider, ref } = resolveProvider(rt, 'scout');
   const res = await runAgentLoop({
     systemPrompt: scoutSystemPrompt(),
-    userContent: scoutUserContent(file, content, rt.repoContext, contextNonce()),
+    userContent: scoutUserContent(file, content, rt.repoContext, contextNonce(), part),
     signal: rt.signal,
     deps: {
       provider,
@@ -182,11 +189,12 @@ export async function runReviewer(
   file: string,
   scoutFindings: Finding[],
   content: string,
+  part?: string,
 ): Promise<Finding[]> {
   const { provider, ref } = resolveProvider(rt, 'reviewer');
   const res = await runAgentLoop({
     systemPrompt: reviewerSystemPrompt(),
-    userContent: reviewerUserContent(file, JSON.stringify(scoutFindings, null, 2), content, rt.repoContext, contextNonce()),
+    userContent: reviewerUserContent(file, JSON.stringify(scoutFindings, null, 2), content, rt.repoContext, contextNonce(), part),
     signal: rt.signal,
     deps: {
       provider,
@@ -210,12 +218,17 @@ export async function runFixer(
   agentId: string,
   finding: Finding,
   content: string,
-  extra?: { targetFile?: string; expectedFileHash?: string },
+  extra?: {
+    targetFile?: string;
+    expectedFileHash?: string;
+    note?: string;
+    proposalGate?: (p: WriteProposal) => ProposalGateResult | Promise<ProposalGateResult>;
+  },
 ): Promise<string> {
   const { provider, ref } = resolveProvider(rt, 'fixer');
   const res = await runAgentLoop({
     systemPrompt: fixerSystemPrompt(),
-    userContent: fixerUserContent(finding.file, JSON.stringify(finding, null, 2), content),
+    userContent: fixerUserContent(finding.file, JSON.stringify(finding, null, 2), content, extra?.note),
     signal: rt.signal,
     deps: {
       provider,
