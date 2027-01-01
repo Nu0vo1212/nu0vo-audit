@@ -14,6 +14,9 @@ export interface ApplyOutcome {
     stdout?: string;
     stderr?: string;
     exitCode?: number;
+    /** Full streams written next to the audit logs, relative to the project root. */
+    stdoutLog?: string;
+    stderrLog?: string;
   };
   message: string;
 }
@@ -24,27 +27,31 @@ export interface RunResult {
   exitCode: number | null;
   timedOut: boolean;
   truncated: boolean;
+  stdoutLog?: string;
+  stderrLog?: string;
 }
 
+/** Default in-memory budget for one command stream (head + tail). */
 const OUTPUT_CAP = 64 * 1024;
-/** Head kept on truncation; the rest of the budget goes to the tail. */
-const HEAD_CAP = OUTPUT_CAP / 2;
-const TAIL_CAP = OUTPUT_CAP - HEAD_CAP;
 /** After a timeout kill, wait this long for stdio to close before resolving anyway. */
 const KILL_GRACE_MS = 1500;
 
 /**
- * Keeps the first HEAD_CAP bytes and the last TAIL_CAP bytes of a stream.
- * Failures print their summary at the end (stack traces, test totals, tsc
- * error lists), so dropping the tail loses the most useful part.
+ * Keeps the first half and the last half of a stream. Failures print their
+ * summary at the end (stack traces, test totals, tsc error lists), so dropping
+ * the tail loses the most useful part. When a spill file is attached every byte
+ * still lands on disk, so nothing is lost even when the in-memory copy is cut.
  */
 interface CappedStream {
   push(chunk: Buffer): void;
   text(): string;
   isTruncated(): boolean;
+  end(): Promise<void>;
 }
 
-function cappedStream(): CappedStream {
+function cappedStream(capBytes: number, spill?: fs.WriteStream, spillLabel?: string): CappedStream {
+  const headCap = Math.floor(capBytes / 2);
+  const tailCap = capBytes - headCap;
   const head: Buffer[] = [];
   let headLen = 0;
   let tail: Buffer = Buffer.alloc(0);
@@ -52,9 +59,10 @@ function cappedStream(): CappedStream {
   return {
     push(chunk: Buffer) {
       total += chunk.length;
+      if (spill) spill.write(chunk);
       let rest = chunk;
-      if (headLen < HEAD_CAP) {
-        const room = HEAD_CAP - headLen;
+      if (headLen < headCap) {
+        const room = headCap - headLen;
         const part = rest.length > room ? rest.subarray(0, room) : rest;
         head.push(part);
         headLen += part.length;
@@ -62,19 +70,37 @@ function cappedStream(): CappedStream {
       }
       if (rest.length > 0) {
         tail = tail.length === 0 ? rest : Buffer.concat([tail, rest]);
-        if (tail.length > TAIL_CAP) tail = tail.subarray(tail.length - TAIL_CAP);
+        if (tail.length > tailCap) tail = tail.subarray(tail.length - tailCap);
       }
     },
     text() {
       const h = Buffer.concat(head);
-      if (total <= OUTPUT_CAP) return Buffer.concat([h, tail]).toString('utf8');
-      const omitted = total - OUTPUT_CAP;
-      return `${h.toString('utf8')}\n… [${omitted} bytes omitted] …\n${tail.toString('utf8')}`;
+      if (total <= capBytes) return Buffer.concat([h, tail]).toString('utf8');
+      const omitted = total - capBytes;
+      const where = spillLabel ? `; full output: ${spillLabel}` : '';
+      return `${h.toString('utf8')}\n… [${omitted} bytes omitted${where}] …\n${tail.toString('utf8')}`;
     },
     isTruncated() {
-      return total > OUTPUT_CAP;
+      return total > capBytes;
+    },
+    end() {
+      if (!spill) return Promise.resolve();
+      return new Promise((resolve) => {
+        spill.end(() => resolve());
+      });
     },
   };
+}
+
+export interface RunOptions {
+  /** In-memory budget per stream, default 64 KiB. */
+  outputCapBytes?: number;
+  /** Spill the full streams here; paths are reported back on the result. */
+  stdoutPath?: string;
+  stderrPath?: string;
+  /** Paths as shown to the model (relative to the project root). */
+  stdoutLabel?: string;
+  stderrLabel?: string;
 }
 
 /** Run a command through PowerShell 7 only. Never rewrites the command text. */
@@ -83,6 +109,7 @@ export function runPwsh(
   cwd: string,
   timeoutMs: number,
   env: NodeJS.ProcessEnv,
+  opts: RunOptions = {},
 ): Promise<RunResult> {
   return new Promise((resolve) => {
     const child = spawn('pwsh', ['-NoProfile', '-NonInteractive', '-Command', command], {
@@ -93,8 +120,25 @@ export function runPwsh(
       detached: process.platform !== 'win32',
     });
 
-    const out = cappedStream();
-    const err = cappedStream();
+    const cap = opts.outputCapBytes && opts.outputCapBytes > 0 ? opts.outputCapBytes : OUTPUT_CAP;
+    let outSpill: fs.WriteStream | undefined;
+    let errSpill: fs.WriteStream | undefined;
+    try {
+      if (opts.stdoutPath) {
+        fs.mkdirSync(path.dirname(opts.stdoutPath), { recursive: true });
+        outSpill = fs.createWriteStream(opts.stdoutPath);
+      }
+      if (opts.stderrPath) {
+        fs.mkdirSync(path.dirname(opts.stderrPath), { recursive: true });
+        errSpill = fs.createWriteStream(opts.stderrPath);
+      }
+    } catch {
+      // a spill file that cannot be opened must not stop the command
+      outSpill = undefined;
+      errSpill = undefined;
+    }
+    const out = cappedStream(cap, outSpill, opts.stdoutLabel);
+    const err = cappedStream(cap, errSpill, opts.stderrLabel);
     let timedOut = false;
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
@@ -107,12 +151,16 @@ export function runPwsh(
       if (grace) clearTimeout(grace);
       child.stdout?.destroy();
       child.stderr?.destroy();
-      resolve({
-        stdout: out.text(),
-        stderr: err.text(),
-        exitCode,
-        timedOut,
-        truncated: out.isTruncated() || err.isTruncated(),
+      void Promise.all([out.end(), err.end()]).then(() => {
+        resolve({
+          stdout: out.text(),
+          stderr: err.text(),
+          exitCode,
+          timedOut,
+          truncated: out.isTruncated() || err.isTruncated(),
+          stdoutLog: outSpill ? opts.stdoutLabel : undefined,
+          stderrLog: errSpill ? opts.stderrLabel : undefined,
+        });
       });
     };
 
@@ -171,6 +219,10 @@ export interface ApplierOptions {
   logger: AuditLogger;
   scrubEnv?: boolean;
   commandTimeoutMs?: number;
+  /** In-memory budget per command stream, default 64 KiB. */
+  commandOutputCapBytes?: number;
+  /** Where full command output is spilled, default <root>/.nu0vo/commands. */
+  commandLogDir?: string;
 }
 
 export class Applier {
@@ -178,6 +230,8 @@ export class Applier {
   logger: AuditLogger;
   scrubEnv: boolean;
   commandTimeoutMs: number;
+  commandOutputCapBytes?: number;
+  commandLogDir: string;
   records: Map<string, AppliedRecord> = new Map();
 
   constructor(opts: ApplierOptions) {
@@ -185,6 +239,8 @@ export class Applier {
     this.logger = opts.logger;
     this.scrubEnv = opts.scrubEnv ?? true;
     this.commandTimeoutMs = opts.commandTimeoutMs ?? 120_000;
+    this.commandOutputCapBytes = opts.commandOutputCapBytes;
+    this.commandLogDir = opts.commandLogDir ?? path.join(opts.root, '.nu0vo', 'commands');
   }
 
   async apply(req: ApprovalRequest): Promise<ApplyOutcome> {
@@ -268,7 +324,17 @@ export class Applier {
     }
 
     const timeoutMs = p.timeoutMs && p.timeoutMs > 0 ? p.timeoutMs : this.commandTimeoutMs;
-    const res = await runPwsh(p.command, cwdAbs, timeoutMs, env);
+    const logName = req.id.replace(/[^A-Za-z0-9_.-]/g, '_');
+    const stdoutPath = path.join(this.commandLogDir, `${logName}.stdout.log`);
+    const stderrPath = path.join(this.commandLogDir, `${logName}.stderr.log`);
+    const relLog = (abs: string) => path.relative(this.root, abs).split(path.sep).join('/');
+    const res = await runPwsh(p.command, cwdAbs, timeoutMs, env, {
+      outputCapBytes: this.commandOutputCapBytes,
+      stdoutPath,
+      stderrPath,
+      stdoutLabel: relLog(stdoutPath),
+      stderrLabel: relLog(stderrPath),
+    });
     this.records.set(req.id, {
       approvalId: req.id,
       kind: 'run_command',
@@ -283,11 +349,23 @@ export class Applier {
       cwd: p.cwd,
       exitCode: res.exitCode,
       timedOut: res.timedOut,
+      truncated: res.truncated,
+      stdoutLog: res.stdoutLog,
+      stderrLog: res.stderrLog,
     });
+    const logNote = res.truncated
+      ? ` (output truncated; full streams in ${relLog(stdoutPath)} and ${relLog(stderrPath)})`
+      : '';
     return {
       kind: 'applied',
-      applied: { stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode ?? undefined },
-      message: res.timedOut ? 'command timed out' : `command exited with ${res.exitCode}`,
+      applied: {
+        stdout: res.stdout,
+        stderr: res.stderr,
+        exitCode: res.exitCode ?? undefined,
+        stdoutLog: res.stdoutLog,
+        stderrLog: res.stderrLog,
+      },
+      message: res.timedOut ? 'command timed out' : `command exited with ${res.exitCode}${logNote}`,
     };
   }
 

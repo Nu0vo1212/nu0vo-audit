@@ -138,7 +138,7 @@ export const PATCH_TOOL_SCHEMA: ToolSchema = {
   },
 };
 
-function truncate(s: string, max = 8000): string {
+function truncate(s: string, max = 16000): string {
   if (s.length <= max) return s;
   return s.slice(0, max) + `\n...[truncated ${s.length - max} chars]`;
 }
@@ -147,7 +147,10 @@ function formatDecision(d: ApprovalDecision): string {
   if (d.status === 'approved') {
     const a = d.applied;
     if (a && (a.stdout !== undefined || a.stderr !== undefined || a.exitCode !== undefined)) {
-      return `APPROVED and executed (exit ${a.exitCode ?? 'null'}).\nSTDOUT:\n${truncate(a.stdout ?? '')}\nSTDERR:\n${truncate(a.stderr ?? '')}`;
+      const logs = a.stdoutLog || a.stderrLog
+        ? `\nFULL OUTPUT (read with read_file): stdout=${a.stdoutLog ?? '(none)'} stderr=${a.stderrLog ?? '(none)'}` 
+        : '';
+      return `APPROVED and executed (exit ${a.exitCode ?? 'null'}).\nSTDOUT:\n${truncate(a.stdout ?? '')}\nSTDERR:\n${truncate(a.stderr ?? '')}${logs}`;
     }
     return `APPROVED and applied: ${d.message}`;
   }

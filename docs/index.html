@@ -26,7 +26,7 @@
   <a class="brand" href="#/overview">
     <img class="brand-mark" src="assets/icon-128.png" alt="Nu0vo Security Audit" width="26" height="26">
     <span>Nu0vo Audit</span>
-    <span class="brand-sub" id="verBadge">0.1.1</span>
+    <span class="brand-sub" id="verBadge">0.1.2</span>
   </a>
 
   <div class="header-spacer"></div>
@@ -78,7 +78,7 @@
 <!-- ============ Overview ============ -->
 <section class="page" id="page-overview" hidden>
   <div class="hero">
-    <span class="hero-badge reveal"><span class="dot"></span>v0.1.1 · MCP stdio + HTTP · Node ≥ 22.18</span>
+    <span class="hero-badge reveal"><span class="dot"></span>v0.1.2 · MCP stdio + HTTP · Node ≥ 22.18</span>
     <h1 class="reveal">子模型审计<span class="grad"> 主模型批准</span></h1>
     <p class="lead reveal">
       Nu0vo Security Audit 调度子模型读代码、找问题、提交修复申请；写文件与运行命令只能提交申请
@@ -101,7 +101,7 @@
   </div>
 
   <div class="stats">
-    <div class="stat reveal" data-count="129"><div class="stat-value">129</div><div class="stat-label">自动化测试</div></div>
+    <div class="stat reveal" data-count="133"><div class="stat-value">133</div><div class="stat-label">自动化测试</div></div>
     <div class="stat reveal" data-count="15"><div class="stat-value">15</div><div class="stat-label">MCP 工具</div></div>
     <div class="stat reveal" data-count="4"><div class="stat-value">4</div><div class="stat-label">子模型工具</div></div>
     <div class="stat reveal" data-count="0"><div class="stat-value">0</div><div class="stat-label">运行时依赖</div></div>
@@ -157,7 +157,7 @@
   <pre><code class="language-powershell">npm install -g nu0vo-audit          # 全局安装 提供 nu0vo-audit-mcp 命令
 nu0vo-audit-mcp                     # 启动 MCP 服务（stdio）</code></pre>
   <p>作为库使用 <code>npm install nu0vo-audit</code> 然后 <code>import { startAudit } from 'nu0vo-audit'</code></p>
-  <p>已发布版本 <code>0.1.1</code> <a href="https://www.npmjs.com/package/nu0vo-audit" target="_blank" rel="noopener">npmjs.com/package/nu0vo-audit</a></p>
+  <p>已发布版本 <code>0.1.2</code> <a href="https://www.npmjs.com/package/nu0vo-audit" target="_blank" rel="noopener">npmjs.com/package/nu0vo-audit</a></p>
 
   <h2>方式二：源码或本地 tarball</h2>
   <pre><code class="language-powershell">git clone https://github.com/Nu0vo1212/nu0vo-audit.git
@@ -170,7 +170,7 @@ node --test                          # 运行测试（假模型，不联网）
 
 node packages/mcp/src/index.ts       # 直接以 TS 源码启动 MCP 服务</code></pre>
   <pre><code class="language-powershell">npm pack                            # 自动执行 prepack 构建 dist/
-npm install -g .\nu0vo-audit-0.1.1.tgz</code></pre>
+npm install -g .\nu0vo-audit-0.1.2.tgz</code></pre>
 
   <div class="callout">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
@@ -431,11 +431,12 @@ pending ──reject──► rejected                              approved
         <tr><td><code>providers</code></td><td>—</td><td>provider 配置表（<code>openai-compat</code> /<code>anthropic</code> /<code>fake</code>）</td></tr>
         <tr><td><code>models</code></td><td>—</td><td><code>scout</code> /<code>reviewer</code> /<code>fixer</code> 的模型引用</td></tr>
         <tr><td><code>concurrency</code></td><td><code>4</code></td><td>并发模型调用上限</td></tr>
-        <tr><td><code>maxStepsPerAgent</code></td><td><code>12</code></td><td>单个子模型循环步数上限</td></tr>
+        <tr><td><code>maxStepsPerAgent</code></td><td><code>20</code></td><td>单个子模型循环步数上限</td></tr>
         <tr><td><code>tokenBudget</code></td><td><code>1000000</code></td><td>token 预算上限；<code>0</code> 表示不限</td></tr>
         <tr><td><code>approvalTimeoutMs</code></td><td><code>300000</code></td><td>审批超时 超时按拒绝处理</td></tr>
         <tr><td><code>maxFixFindings</code></td><td><code>10</code></td><td>最多修复多少个发现</td></tr>
-        <tr><td><code>maxFileBytes</code></td><td><code>512 * 1024</code></td><td>超过则跳过并标记<code>too-large</code>；低于上限但超过提示窗口（60k 字符）的文件按行分段审计 行号自动换算</td></tr>
+        <tr><td><code>maxFileBytes</code></td><td><code>4 * 1024 * 1024</code></td><td>超过则跳过并标记<code>too-large</code>；低于上限但超过提示窗口（60k 字符）的文件按行分段审计 超长单行会被切片 行号自动换算</td></tr>
+    <tr><td><code>maxCommandOutputBytes</code></td><td><code>64 * 1024</code></td><td>单个命令流留在内存里的预算 完整输出总是落到 <code>.nu0vo/commands/&lt;id&gt;.stdout.log</code> 与 <code>.stderr.log</code></td></tr>
         <tr><td><code>commandTimeoutMs</code></td><td><code>120000</code></td><td>命令执行超时</td></tr>
         <tr><td><code>scrubEnv</code></td><td><code>true</code></td><td>子进程剔除<code>*_KEY/*_TOKEN/*_SECRET/*_PASSWORD</code> 等环境变量</td></tr>
         <tr><td><code>include</code> /<code>exclude</code></td><td><code>['**/*']</code> / 默认排除<code>node_modules</code>、<code>.git</code>、<code>.nu0vo</code>、<code>dist</code>、<code>build</code>、<code>coverage</code></td><td>文件筛选 glob</td></tr>
@@ -598,7 +599,7 @@ audit.exportJson()       // → { path: "&lt;root&gt;/.nu0vo/reports/&lt;auditId
   <pre><code class="language-powershell">npm run typecheck   # tsc --noEmit
 npm test            # node --test</code></pre>
 
-  <p>本次结果：<strong>类型检查 0 错误 129 项测试通过 0 失败</strong>（Windows 11 + Node 24.19.0） CI（<code>.github/workflows/ci.yml</code>）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令</p>
+  <p>本次结果：<strong>类型检查 0 错误 133 项测试通过 0 失败</strong>（Windows 11 + Node 24.19.0） CI（<code>.github/workflows/ci.yml</code>）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令</p>
 
   <h2>覆盖</h2>
   <ul>
@@ -611,6 +612,8 @@ npm test            # node --test</code></pre>
     <li>撤销与冲突、同文件 fixer 串行化、完整假模型流程、挂起不阻塞</li>
     <li>过期批准在计时器未触发时也被拒绝、取消审计、撤销后 finding 状态回滚</li>
     <li>命令执行：非零退出码与 stderr、多行输出、64KB 精确截断、超时杀进程、超时后子进程持有管道不挂起、cwd、环境变量剔除</li>
+    <li>命令输出落盘与可调上限：完整流写入 <code>.nu0vo/commands/</code>、省略标记带路径、<code>maxCommandOutputBytes</code> 生效</li>
+    <li>文件大小：512KB–4MiB 的文件照常分段审计、120k 字符单行切片后行号不变</li>
     <li>MCP 协议与真实 stdio 子进程、provider 适配器（本地 HTTP mock）、限流退避</li>
     <li>HTTP / SSE 传输：POST JSON-RPC、批量、通知 202、Bearer 鉴权、请求体 413、在途 429、SSE 首帧、<code>/health</code></li>
     <li>原子写与撤销：临时文件不留痕、哈希不符即<code>StaleWriteError</code>、符号链接只写根内目标、<code>revert</code> 同路径</li>
@@ -647,11 +650,11 @@ npm test            # node --test</code></pre>
 
   <h2>硬性上限与已知取舍</h2>
   <ul>
-    <li><strong>单文件上限</strong>：超过<code>maxFileBytes</code>（默认 512KB）的文件跳过并标记<code>too-large</code> 低于上限但超过提示窗口（60,000 字符）的文件：扫描按行分段（每段标<code>part i/n, lines A-B</code> 行号换算回绝对行号）；修复走<strong>窗口补丁模式</strong>——只把 finding 前后能装进 30,000 字符的行（带绝对行号）交给 fixer 模型用<code>request_patch_file(startLine, endLine, replacement)</code> 回补丁 core 拼回完整文件再生成 diff 窗口模式下不再提供整文件写入工具</li>
+    <li><strong>单文件上限</strong>：超过<code>maxFileBytes</code>（默认 4 MiB）的文件跳过并标记<code>too-large</code> 低于上限但超过提示窗口（60,000 字符）的文件：扫描按行分段（每段标<code>part i/n, lines A-B</code> 行号换算回绝对行号 超长单行切成多段并都记作同一行）；修复走<strong>窗口补丁模式</strong>——只把 finding 前后能装进 30,000 字符的行（带绝对行号）交给 fixer 模型用<code>request_patch_file(startLine, endLine, replacement)</code>回补丁 core 拼回完整文件再生成 diff 窗口模式下不再提供整文件写入工具</li>
     <li><strong>跨文件上下文</strong>：scout / reviewer 提示词附带 import 图摘要（本文件导出符号、依赖及其导出名、导入者与调用点行） 放在同一个 nonce 围栏的 DATA 块里 单文件上限 6,000 字符</li>
-    <li><strong>命令输出截断</strong>：保留头 32KB + 尾 32KB 中间一行<code>… N bytes omitted …</code> 标记<code>truncated</code>（失败原因在尾部 尾部必须留）</li>
+    <li><strong>命令输出</strong>：留在内存里的上限是<code>maxCommandOutputBytes</code>（默认 64 KiB 头一半尾一半）超出时中间一行<code>… N bytes omitted; full output: &lt;相对路径&gt; …</code>并标记<code>truncated</code> 完整字节流始终写入<code>.nu0vo/commands/&lt;requestId&gt;.stdout.log</code>与<code>.stderr.log</code> 子模型可用<code>read_file</code>读回来 命令结果里也会带上这两个路径</li>
     <li><strong>MCP 上限全部可调</strong>：请求体<code>NU0VO_MCP_MAX_LINE_BYTES</code>（默认 4 MiB 超出 413）、在途请求<code>NU0VO_MCP_MAX_INFLIGHT</code>（默认 64 超出 429 +<code>-32000</code>）、响应<code>NU0VO_MCP_MAX_RESPONSE</code>（默认 400,000 字符 超出换成提示：用<code>get_findings</code> 的<code>limit</code>/<code>offset</code> 分页或<code>export_report</code> 落盘）</li>
-    <li><strong>单 agent 步数</strong>：<code>maxStepsPerAgent</code> 默认 12<code>maxFixFindings</code> 默认 10<code>tokenBudget</code> 默认 1000000（<code>0</code> 为不限）——可调 但超限即停止；<code>userDecisionLines</code> 默认 40（<code>0</code> 关闭大改动门禁）</li>
+    <li><strong>单 agent 步数</strong>：<code>maxStepsPerAgent</code> 默认 20 <code>maxFixFindings</code> 默认 10 <code>tokenBudget</code> 默认 1000000（<code>0</code> 为不限）——都可调 超限即停止；<code>userDecisionLines</code> 默认 40（<code>0</code> 关闭大改动门禁）</li>
     <li><strong>写路径已原子化</strong>：<code>writeVerifiedSync</code> 从已打开的句柄读内容并核对哈希 新内容写到同目录临时文件并<code>fsync</code><code>rename</code> 前再核对一次<code>dev</code>/<code>ino</code>；中途被换即<code>StaleWriteError</code>（批准作废） 读路径用<code>openVerified</code> 做同样的句柄校验<code>revert</code> 走同一套路径<code>fake</code> provider 默认保留请求供测试断言 可用<code>fakeOptions: { keepRequests: false }</code> 或<code>maxRetained</code> 限制</li>
   </ul>
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { startAudit } from '../packages/core/src/audit.ts';
+import { chunkFile, startAudit } from '../packages/core/src/audit.ts';
 import { openVerified, PathEscapeError } from '../packages/core/src/sandbox/path.ts';
 import { FakeProvider } from '../packages/core/src/provider/index.ts';
 import type { AuditConfig, FakeScript } from '../packages/core/src/types.ts';
@@ -253,4 +253,39 @@ test('the default token budget is large enough for a mid-sized repository', asyn
   } finally {
     cleanup(root);
   }
+});
+
+test('a file between the old 512 KB cap and the 4 MiB cap is audited, not skipped', async () => {
+  // ~640 KB of ordinary code: past the old default cap, well inside the new one
+  const lines: string[] = [];
+  for (let i = 1; i <= 14000; i++) lines.push(`export const value${i} = "abcdefghijklmnopqrstuvwxyz0123456789";`);
+  const content = lines.join('\n') + '\n';
+  assert.ok(content.length > 512 * 1024, `fixture is ${content.length} chars`);
+  const root = makeTempProject({ 'big.ts': content });
+  const script: FakeScript = { entries: [], defaultContent: '[]' };
+  try {
+    const run = startAudit(config(root, script));
+    const report = await run.done;
+    assert.equal(report.state, 'completed');
+    assert.ok(report.covered.includes('big.ts'), 'the file was covered');
+    assert.ok(!report.skipped.some((s) => s.file === 'big.ts' && s.reason === 'too-large'), 'not skipped as too-large');
+    const log = fs.readFileSync(path.join(root, '.nu0vo', 'logs', `${run.id}.jsonl`), 'utf8');
+    assert.match(log, /"type":"file_chunked"/);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('chunkFile slices a single line that is longer than the chunk window', () => {
+  const long = 'x'.repeat(120_000);
+  const content = `${long}\nconst after = 1;\n`;
+  const chunks = chunkFile(content, 50_000);
+  assert.ok(chunks.length >= 3, `got ${chunks.length} chunks`);
+  for (const c of chunks) assert.ok(c.text.length <= 50_000, `chunk ${c.index} is ${c.text.length} chars`);
+  // the slices of the long line all point at line 1, the following line is line 2
+  assert.equal(chunks[0].lineOffset, 0);
+  assert.equal(chunks[1].lineOffset, 0);
+  const last = chunks[chunks.length - 1];
+  assert.match(last.text, /const after = 1;/);
+  assert.equal(last.lineOffset, 1);
 });

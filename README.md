@@ -5,7 +5,7 @@
 </div>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.1-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.1.2-blue" alt="Version">
   <img src="https://img.shields.io/badge/node-%3E%3D22.18-brightgreen" alt="Node">
   <img src="https://img.shields.io/badge/protocol-MCP%20stdio%20%2B%20HTTP-orange" alt="Protocol">
   <img src="https://img.shields.io/badge/tests-129%20passing-success" alt="Tests">
@@ -133,7 +133,7 @@ pending ──reject──► rejected                              approved
 
 ### 方式一：npm 包
 
-已发布到 npm 版本 `0.1.1`：
+已发布到 npm 版本 `0.1.2`：
 
 ```powershell
 npm install -g nu0vo-audit          # 全局安装 提供 nu0vo-audit-mcp 命令
@@ -146,7 +146,7 @@ nu0vo-audit-mcp                     # 启动 MCP 服务（stdio）
 import { startAudit } from 'nu0vo-audit';
 ```
 
-离线环境或自建产物时先 `npm pack`（自动执行 `prepack` 构建 `dist/`）再 `npm install -g .\nu0vo-audit-0.1.1.tgz`
+离线环境或自建产物时先 `npm pack`（自动执行 `prepack` 构建 `dist/`）再 `npm install -g .\nu0vo-audit-0.1.2.tgz`
 
 > npm 包发布的是编译后的 `dist/*.js` Node 的类型剥离不会作用于 `node_modules` 所以直接发布 `.ts` 源码在安装后无法运行
 
@@ -265,11 +265,12 @@ node examples/real-audit.ts
 | `providers` | — | provider 配置表（`openai-compat` / `anthropic` / `fake`） |
 | `models` | — | `scout` / `reviewer` / `fixer` 的模型引用 |
 | `concurrency` | `4` | 并发模型调用上限 |
-| `maxStepsPerAgent` | `12` | 单个子模型循环步数上限 |
+| `maxStepsPerAgent` | `20` | 单个子模型循环步数上限 |
 | `tokenBudget` | `1000000` | token 预算上限；`0` 表示不限 |
 | `approvalTimeoutMs` | `300000` | 审批超时 超时按拒绝处理 |
 | `maxFixFindings` | `10` | 最多修复多少个发现 |
-| `maxFileBytes` | `512 * 1024` | 超过则跳过并标记 `too-large`；低于上限但超过提示窗口（60k 字符）的文件按行分段审计 行号自动换算 |
+| `maxFileBytes` | `4 * 1024 * 1024` | 超过则跳过并标记 `too-large`；低于上限但超过提示窗口（60k 字符）的文件按行分段审计 超长单行会被切片 行号自动换算 |
+| `maxCommandOutputBytes` | `64 * 1024` | 单个命令流留在内存里的预算 完整输出总是落到 `<root>/.nu0vo/commands/<id>.stdout.log` 与 `.stderr.log` |
 | `commandTimeoutMs` | `120000` | 命令执行超时 |
 | `scrubEnv` | `true` | 子进程剔除 `*_KEY/*_TOKEN/*_SECRET/*_PASSWORD` 等环境变量 |
 | `include` / `exclude` | `['**/*']` / 默认排除 `node_modules`、`.git`、`.nu0vo`、`dist`、`build`、`coverage` | 文件筛选 glob |
@@ -313,7 +314,7 @@ nu0vo-audit/
 │   ├── core/src/         # provider、沙盒、审批、调度、风险排序、缓存、agent loop、编排
 │   └── mcp/src/          # MCP 服务：stdio JSON-RPC 与 HTTP/SSE 两种传输
 ├── dist/                 # npm run build 产物（发布包入口）
-└── tests/                # 129 项测试
+└── tests/                # 133 项测试
 ```
 
 ## 测试与质量
@@ -323,7 +324,7 @@ npm run typecheck   # tsc --noEmit
 npm test            # node --test
 ```
 
-本次结果：**类型检查 0 错误 129 项测试通过 0 失败**（Windows 11 + Node 24.19.0） CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令
+本次结果：**类型检查 0 错误 133 项测试通过 0 失败**（Windows 11 + Node 24.19.0） CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令
 
 覆盖：
 
@@ -348,7 +349,7 @@ npm test            # node --test
 - 脱敏高熵检测：24 字符以上、4.4 bit/字符、混合字母数字的随机串被遮盖 普通代码与十六进制摘要保持可读
 - 原子写：`writeVerifiedSync` 句柄校验 + 临时文件 + `fsync` + inode 复核 + `rename` 不留临时文件 符号链接只写根内目标；`removeVerifiedSync` 哈希不符不删；`Applier` 的 apply 与 revert 都走这套
 - HTTP / SSE 传输：`POST /mcp` JSON-RPC（含批量与通知 202）、`GET /mcp` SSE 流与心跳、`/health`、Bearer 鉴权（常量时间比较）、请求体 413、在途 429、未知路由 404
-- 其他：命令输出保头保尾 + 省略标记；`get_findings` 分页；`fake` provider 可关闭 / 限制请求保留；默认预算 1,000,000；`openVerified` 读路径校验
+- 命令输出：头尾保留 + 省略标记 + 完整流落盘与路径回传 上限可配；4 MiB 以内的文件都按行分段审计（含 120k 字符单行切片）`maxStepsPerAgent` 默认 20`n- 其他：`get_findings` 分页；`fake` provider 可关闭 / 限制请求保留；默认预算 1,000,000；`openVerified` 读路径校验
 
 另用真实 OpenAI 兼容端点（`deepseek-v4.1-flash`）跑通完整流程：4 个发现全部 `fix-applied` 最终文件同时保留 4 个修复 第一次真实运行暴露的并发覆盖问题已修复并加了回归测试
 
@@ -368,11 +369,11 @@ npm test            # node --test
 
 ### 硬性上限与已知取舍
 
-- **单文件上限**：超过 `maxFileBytes`（默认 512KB）的文件跳过并标记 `too-large` 低于上限但超过提示窗口（60,000 字符）的文件：扫描按行分段（每段标 `part i/n, lines A-B` finding 行号自动换算回绝对行号）；修复走**窗口补丁模式**——只把 finding 前后能装进 30,000 字符的行（带绝对行号）交给 fixer 模型用 `request_patch_file(startLine, endLine, replacement)` 回补丁 core 拼回完整文件再生成 diff 窗口模式下不再提供整文件写入工具
+- **单文件上限**：超过 `maxFileBytes`（默认 4 MiB）的文件跳过并标记 `too-large` 低于上限但超过提示窗口（60,000 字符）的文件：扫描按行分段（每段标 `part i/n, lines A-B` finding 行号自动换算回绝对行号 超长单行会切成多段并都记作同一行）；修复走**窗口补丁模式**——只把 finding 前后能装进 30,000 字符的行（带绝对行号）交给 fixer 模型用 `request_patch_file(startLine, endLine, replacement)` 回补丁 core 拼回完整文件再生成 diff 窗口模式下不再提供整文件写入工具
 - **跨文件上下文**：scout / reviewer 的提示词里附带 import 图摘要（本文件导出符号、它 import 了谁及其导出名、谁 import 了它以及调用点行） 放在同一个 nonce 围栏的 DATA 块里 单个文件最多 6,000 字符
-- **命令输出截断**：保留头 32KB + 尾 32KB 中间一行 `… N bytes omitted …` 标记 `truncated`（失败原因通常在尾部 所以尾部必须留）
+- **命令输出**：留在内存里的上限是 `maxCommandOutputBytes`（默认 64 KiB 头一半尾一半）超出时中间一行 `… N bytes omitted; full output: <相对路径> …` 并标记 `truncated` 完整字节流始终写入 `<root>/.nu0vo/commands/<requestId>.stdout.log` 与 `.stderr.log` 子模型可以用 `read_file` 读回来 命令结果里也会带上这两个路径
 - **MCP 上限全部可调**：请求体 `NU0VO_MCP_MAX_LINE_BYTES`（默认 4 MiB 超出 413）、在途请求 `NU0VO_MCP_MAX_INFLIGHT`（默认 64 超出 429 + `-32000`）、响应 `NU0VO_MCP_MAX_RESPONSE`（默认 400,000 字符 超出换成提示：用 `get_findings` 的 `limit`/`offset` 分页或 `export_report` 落盘）
-- **单 agent 步数**：`maxStepsPerAgent` 默认 12 `maxFixFindings` 默认 10 `tokenBudget` 默认 1000000（`0` 为不限）——可调 但超限即停止；`userDecisionLines` 默认 40（`0` 关闭大改动门禁）
+- **单 agent 步数**：`maxStepsPerAgent` 默认 20 `maxFixFindings` 默认 10 `tokenBudget` 默认 1000000（`0` 为不限）——都可调 超限即停止；`userDecisionLines` 默认 40（`0` 关闭大改动门禁）
 - **写路径已原子化**：`writeVerifiedSync` 从已打开的句柄读内容并核对哈希 新内容写到同目录临时文件并 `fsync` `rename` 前再核对一次 `dev`/`ino`；文件在中途被换 → `StaleWriteError` → 批准作废（`stale`） 读路径用 `openVerified` 做同样的句柄校验 `revert` 走同一套路径 `fake` provider 默认保留请求供测试断言 可用 `fakeOptions: { keepRequests: false }` 或 `maxRetained` 限制
 
 ## License

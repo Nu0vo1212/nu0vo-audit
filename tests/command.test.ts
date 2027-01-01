@@ -188,3 +188,47 @@ test('Applier: run_command result is recorded and logged with exit code', async 
     cleanup(root);
   }
 });
+
+test('runPwsh: full output is spilled to disk and named in the truncation marker', async () => {
+  const root = makeTempProject({ 'a.txt': 'x' });
+  try {
+    const outPath = path.join(root, '.nu0vo', 'commands', 'apr_1.stdout.log');
+    const errPath = path.join(root, '.nu0vo', 'commands', 'apr_1.stderr.log');
+    const r = await runPwsh("1..3000 | ForEach-Object { 'y' * 100 }", root, 60_000, process.env, {
+      outputCapBytes: 2048,
+      stdoutPath: outPath,
+      stderrPath: errPath,
+      stdoutLabel: '.nu0vo/commands/apr_1.stdout.log',
+      stderrLabel: '.nu0vo/commands/apr_1.stderr.log',
+    });
+    assert.equal(r.exitCode, 0);
+    assert.equal(r.truncated, true);
+    assert.equal(r.stdoutLog, '.nu0vo/commands/apr_1.stdout.log');
+    assert.match(r.stdout, /… \[\d+ bytes omitted; full output: \.nu0vo\/commands\/apr_1\.stdout\.log\] …/);
+    assert.ok(Buffer.byteLength(r.stdout, 'utf8') <= 2048 + 200, 'in-memory copy stays near the cap');
+    // every byte is on disk, well past the in-memory cap
+    const spilled = fs.readFileSync(outPath, 'utf8');
+    assert.ok(spilled.length > 100_000, `spill file has ${spilled.length} chars`);
+    assert.equal(spilled.split(/\r?\n/).filter((l) => l.startsWith('yyyy')).length > 2500, true);
+    assert.equal(fs.existsSync(errPath), true);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('Applier: command output cap is configurable and the log path travels with the outcome', async () => {
+  const root = makeTempProject({ 'a.txt': 'x' });
+  try {
+    const logger = new AuditLogger(path.join(root, '.nu0vo', 'logs', 't.jsonl'));
+    const applier = new Applier({ root, logger, commandOutputCapBytes: 512 });
+    const req = { ...cmdRequest({ command: "1..500 | ForEach-Object { 'z' * 50 }" }), id: 'apr_test' };
+    const out = await applier.apply(req);
+    assert.equal(out.kind, 'applied');
+    assert.equal(out.applied?.stdoutLog, `.nu0vo/commands/${req.id}.stdout.log`);
+    assert.match(out.applied?.stdout ?? '', /bytes omitted; full output: \.nu0vo\/commands\//);
+    assert.ok(fs.existsSync(path.join(root, out.applied!.stdoutLog!)), 'log file exists in the project');
+    assert.match(out.message, /output truncated/);
+  } finally {
+    cleanup(root);
+  }
+});

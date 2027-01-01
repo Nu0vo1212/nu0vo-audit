@@ -8,7 +8,7 @@ npm test            # node --test
 npm run build       # 编译到 dist/
 ```
 
-本次结果：**类型检查 0 错误 129 项测试通过 0 失败**（Windows 11 + Node 24.19.0）
+本次结果：**类型检查 0 错误 133 项测试通过 0 失败**（Windows 11 + Node 24.19.0）
 
 另用真实 OpenAI 兼容端点（`deepseek-v4.1-flash`）跑过一次完整流程：扫描 → 复核 → 4 次写入申请 → 主模型批准 → 应用 4 个发现全部 `fix-applied` 最终文件同时保留 4 个修复（见下文"真实端点验证"）
 
@@ -54,7 +54,7 @@ node examples/real-audit.ts
 | `tests/stdio-mcp.test.ts` | 真实子进程 + stdio JSON-RPC：初始化、工具列表、`get_skill`、未知方法返回 -32601 |
 | `tests/backoff.test.ts` | 限流 429 指数退避重试后成功；超过重试次数抛错；非限流错误不重试；信号量并发上限 |
 | `tests/providers.test.ts` | 本地 HTTP mock 验证 OpenAI 兼容与 Anthropic 适配器的请求映射（messages/tools/tool_result/cache_control）与响应解析（tool_calls/tool_use/usage）；429 → RateLimitError（含 retry-after）；400 → ProviderError |
-| `tests/command.test.ts` | 真实 pwsh 7 执行：非零退出码与 stderr、多行输出顺序、输出超 64KB 时保头 32KB + 保尾 32KB 并插入 `… N bytes omitted …`、长输出尾部（失败标记行）仍保留、小输出不误标、超时杀进程、超时后子进程仍持有管道时不挂起（1.5s 宽限兜底）、cwd 生效、`scrubEnv` 剔除密钥环境变量且保留普通变量、`scrubEnv=false` 保留、退出码记录到日志 |
+| `tests/command.test.ts` | 真实 pwsh 7 执行：非零退出码与 stderr、多行输出顺序、输出超 64KB 时保头 32KB + 保尾 32KB 并插入 `… N bytes omitted …`、长输出尾部（失败标记行）仍保留、小输出不误标、超时杀进程、超时后子进程仍持有管道时不挂起（1.5s 宽限兜底）、cwd 生效、`scrubEnv` 剔除密钥环境变量且保留普通变量、`scrubEnv=false` 保留、退出码记录到日志 | 完整输出落盘 `<root>/.nu0vo/commands/<id>.stdout.log` 与 `.stderr.log`、省略标记带上路径、`maxCommandOutputBytes` 可调、`Applier` 把日志路径带进 outcome |
 | `tests/self-audit-fixes.test.ts` | 自审修复的回归：悬空符号链接逃逸被拒、仓内符号链接不能绕过 `isDenied`、未加引号的 assignment 脱敏、`*.env`/`.aws/credentials` 等拒绝项、`readAll` 跳过损坏行、`Backoff` 已 abort 立即停止、`Applier` 不写入经符号链接指向的受保护文件 |
 | `tests/low-fixes.test.ts` | low 修复回归：日志保留字段不可被调用方覆盖、退避等待不超过 `maxMs`、无 END 标记的 PEM 块被遮盖、Stripe/JWT/npm/GCP/GitLab token 被遮盖、provider 配置校验（baseUrl/apiKeyEnv/header 换行）、`relativeInRoot` 拒绝符号链接逃逸 |
 | `tests/finding-id.test.ts` | 稳定 finding ID：与行号/严重级别/状态/路径写法无关；同标题稳定去重；不同文件、不同标题、不同 projectId 得到不同 ID |
@@ -64,7 +64,7 @@ node examples/real-audit.ts
 | `tests/report-export.test.ts` | Markdown/JSON 导出到 `.nu0vo/reports`；`contextFile` 以带 nonce 的围栏进 user 消息、不进 system 提示词；内容伪造围栏被拆；项目外路径照读；缺失或超限直接报错；模型伪造的越界 `file` 回落到被扫文件 |
 | `tests/mcp-v2.test.ts` | MCP 暴露 `revalidate` / `export_report`；`scope` 参数校验报错；`get_report(format=markdown)`、`export_report`、`revalidate` 全链路 |
 | `tests/user-decision.test.ts` | 大改动门禁：超过 `userDecisionLines` 的提案变成决策（问题 / 改动大小 / 改动内容 / 改动原因）而不是审批 文件不动、finding 记 `needs-user`；`apply` 经正常审批路径写入、`skip` 不动文件、`custom` 带用户原话重跑 fixer 并直接写入小改动、空 note 被拒；`escalateApproval` 把待审批转成决策；阈值内小改动仍走审批队列；MCP `list_decisions` / `decide_fix` / `escalate_fix` 全链路 |
-| `tests/large-file.test.ts` | 180k 字符文件按行分段审计：多段请求、`part i/n, lines A-B` 标签、finding 行号换算回绝对行号、日志记 `file_chunked`、不再出现截断提示；超过提示窗口的文件走窗口补丁修复（窗口提示含绝对行号与 `FILE WINDOW`、只提供 `request_patch_file`、补丁拼回整文件且 diff 只覆盖改动行、日志记 `fixer_window`）；`get_findings` 分页；`openVerified` 读取并拒绝越界链接；`fake` provider 关闭 / 限制请求保留；默认预算 1,000,000 |
+| `tests/large-file.test.ts` | 180k 字符文件按行分段审计：多段请求、`part i/n, lines A-B` 标签、finding 行号换算回绝对行号、日志记 `file_chunked`、不再出现截断提示；超过提示窗口的文件走窗口补丁修复（窗口提示含绝对行号与 `FILE WINDOW`、只提供 `request_patch_file`、补丁拼回整文件且 diff 只覆盖改动行、日志记 `fixer_window`）；`get_findings` 分页；`openVerified` 读取并拒绝越界链接；`fake` provider 关闭 / 限制请求保留；默认预算 1,000,000 | 512KB–4MiB 之间的文件不再被跳过、120k 字符单行被切片且行号仍指向同一行 |
 | `tests/atomic-write.test.ts` | `writeVerifiedSync` 原子替换且不留临时文件；哈希不符 / 文件凭空出现即 `StaleWriteError`；根内符号链接写穿、越界链接拒绝；`removeVerifiedSync` 哈希不符不删；`Applier` 的 apply 与 revert 走原子路径；5000 行文件单行改动仍是一行 diff |
 | `tests/context-redaction.test.ts` | 高熵串被遮盖（24+ 字符 / 4.4 bit / 三类字符）、普通代码与十六进制摘要保持可读；跨文件上下文列出导出符号、依赖及其导出名、导入者调用点；scout 提示带 `CROSS-FILE CONTEXT`；`request_patch_file` 校验行号范围 / 无变化 / 受保护文件 补丁拼回整文件（含插入语义） |
 | `tests/http-mcp.test.ts` | HTTP 传输：`POST /mcp` JSON-RPC、批量数组、通知 202、Bearer 鉴权 401、坏 JSON 400、`/health` 免鉴权；`GET /mcp` SSE 流首帧；请求体超限 413、在途超限 429 + `-32000`、未知路由 404 |

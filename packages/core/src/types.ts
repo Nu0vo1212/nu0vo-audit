@@ -194,6 +194,8 @@ export interface ApprovalDecision {
     stdout?: string;
     stderr?: string;
     exitCode?: number;
+    stdoutLog?: string;
+    stderrLog?: string;
   };
   message: string;
 }
@@ -262,7 +264,10 @@ export interface AuditConfig {
   logDir?: string;
   scrubEnv?: boolean;
   commandTimeoutMs?: number;
+  /** In-memory budget per command stream; the full streams are spilled to <root>/.nu0vo/commands. Default 64 KiB. */
+  maxCommandOutputBytes?: number;
   maxFixFindings?: number;
+  /** Files above this size are skipped as too-large; below it they are audited in line chunks. Default 4 MiB. */
   maxFileBytes?: number;
   /** Changed lines above which a fix is shown to the project owner instead of being approved directly. 0 disables the gate. */
   userDecisionLines?: number;

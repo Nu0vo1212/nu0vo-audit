@@ -110,17 +110,29 @@ export function chunkFile(content: string, maxChars = CHUNK_CHARS): FileChunk[] 
   let buf: string[] = [];
   let size = 0;
   let offset = 0;
+  const flush = () => {
+    if (buf.length === 0) return;
+    parts.push({ text: buf.join('\n'), lineOffset: offset, lines: buf.length });
+    offset += buf.length;
+    buf = [];
+    size = 0;
+  };
   for (const line of lines) {
-    if (buf.length > 0 && size + line.length + 1 > maxChars) {
-      parts.push({ text: buf.join('\n'), lineOffset: offset, lines: buf.length });
-      offset += buf.length;
-      buf = [];
-      size = 0;
+    if (line.length + 1 > maxChars) {
+      // A single line past the window (minified bundle, generated data): slice
+      // it so no chunk exceeds the window; every slice reports that same line.
+      flush();
+      for (let i = 0; i < line.length; i += maxChars) {
+        parts.push({ text: line.slice(i, i + maxChars), lineOffset: offset, lines: 1 });
+      }
+      offset += 1;
+      continue;
     }
+    if (buf.length > 0 && size + line.length + 1 > maxChars) flush();
     buf.push(line);
     size += line.length + 1;
   }
-  if (buf.length > 0) parts.push({ text: buf.join('\n'), lineOffset: offset, lines: buf.length });
+  flush();
   return parts.map((p, i) => ({
     text: p.text,
     lineOffset: p.lineOffset,
@@ -218,6 +230,8 @@ export class AuditRun {
       logger: this.logger,
       scrubEnv: config.scrubEnv ?? true,
       commandTimeoutMs: config.commandTimeoutMs ?? 120_000,
+      commandOutputCapBytes: config.maxCommandOutputBytes,
+      commandLogDir: path.join(this.root, '.nu0vo', 'commands'),
     });
     this.queue = new ApprovalQueue({
       auditId: this.id,
@@ -242,7 +256,7 @@ export class AuditRun {
 
     this.include = config.include ?? ['**/*'];
     this.exclude = config.exclude ?? DEFAULT_EXCLUDE;
-    this.maxFileBytes = config.maxFileBytes ?? 512 * 1024;
+    this.maxFileBytes = config.maxFileBytes ?? 4 * 1024 * 1024;
     this.maxFixFindings = config.maxFixFindings ?? 10;
     this.userDecisionLines = config.userDecisionLines ?? 40;
 
@@ -260,7 +274,7 @@ export class AuditRun {
       providers,
       models: this.models,
       tools: TOOL_SCHEMAS as ToolSchema[],
-      maxSteps: config.maxStepsPerAgent ?? 12,
+      maxSteps: config.maxStepsPerAgent ?? 20,
       commandTimeoutMs: config.commandTimeoutMs ?? 120_000,
       signal: this.abort.signal,
       repoContext: this.repoContext,

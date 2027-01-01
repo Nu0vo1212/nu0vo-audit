@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 — 2027-01-01
+
+Limits round: the caps that were hard limits are now larger, configurable, or spill to disk.
+
+- `core`: `maxFileBytes` default raised from 512 KiB to 4 MiB — everything under it is audited in line chunks (and fixed through the line window), so the `too-large` skip now only hits very large files. `chunkFile` also slices a single line longer than the window (minified bundles) instead of emitting an oversized chunk; every slice reports the same line number.
+- `core`: command output — `maxCommandOutputBytes` (default 64 KiB, head half + tail half) is the in-memory budget; the full streams are always written to `<root>/.nu0vo/commands/<requestId>.stdout.log` and `.stderr.log`, the omission marker names the path, `RunResult` / `ApplyOutcome.applied` carry `stdoutLog` / `stderrLog`, and the tool result tells the sub-agent where to read the rest (16 KB per stream inline).
+- `core`: `maxStepsPerAgent` default raised from 12 to 20.
 ## 0.1.1 — 2027-01-01
 
 Documentation release: the code is identical to 0.1.0, the published README and metadata are not.
