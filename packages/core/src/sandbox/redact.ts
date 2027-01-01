@@ -181,6 +181,47 @@ const SECRET_RULES: SecretRule[] = [
   },
 ];
 
+/**
+ * Shannon entropy in bits per character.
+ */
+export function shannonEntropy(text: string): number {
+  if (text.length === 0) return 0;
+  const freq = new Map<string, number>();
+  for (const ch of text) freq.set(ch, (freq.get(ch) ?? 0) + 1);
+  let h = 0;
+  for (const n of freq.values()) {
+    const p = n / text.length;
+    h -= p * Math.log2(p);
+  }
+  return h;
+}
+
+/** Shortest run that is treated as a possible opaque secret. */
+const HIGH_ENTROPY_MIN_LEN = 24;
+/** Bits per character a run must reach to count as opaque. */
+const HIGH_ENTROPY_BITS = 4.4;
+const HIGH_ENTROPY_CANDIDATE = /[A-Za-z0-9+/_=-]{24,}/g;
+
+/**
+ * Mask opaque high-entropy runs (API keys, session ids, base64 blobs) that no
+ * named rule recognizes. Pure-letter words and hex digests stay readable: a run
+ * counts only when it mixes letters and digits, uses at least three character
+ * classes, and reaches the entropy threshold.
+ */
+export function redactHighEntropy(text: string): { text: string; count: number } {
+  let count = 0;
+  const out = text.replace(HIGH_ENTROPY_CANDIDATE, (m) => {
+    if (m.length < HIGH_ENTROPY_MIN_LEN) return m;
+    const classes =
+      (/[a-z]/.test(m) ? 1 : 0) + (/[A-Z]/.test(m) ? 1 : 0) + (/[0-9]/.test(m) ? 1 : 0) + (/[+/_=-]/.test(m) ? 1 : 0);
+    if (classes < 3 || !/[0-9]/.test(m)) return m;
+    if (shannonEntropy(m) < HIGH_ENTROPY_BITS) return m;
+    count++;
+    return '[REDACTED:high-entropy]';
+  });
+  return { text: out, count };
+}
+
 /** Mask secrets in text before sending it to a model or writing it to a log. */
 export function redact(text: string): RedactResult {
   let out = text;
@@ -197,6 +238,11 @@ export function redact(text: string): RedactResult {
       return rule.to;
     });
     if (count > 0) hits.push({ kind: rule.kind, count });
+  }
+  const entropy = redactHighEntropy(out);
+  if (entropy.count > 0) {
+    out = entropy.text;
+    hits.push({ kind: 'high-entropy', count: entropy.count });
   }
   return { text: out, hits };
 }

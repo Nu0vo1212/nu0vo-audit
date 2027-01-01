@@ -116,3 +116,6 @@ start_audit({ root: "<项目路径>", models: { scout, reviewer, fixer }, tokenB
 
 子模型可以：读文件、搜索（限定项目目录内）。
 子模型不能：直接写文件、直接运行命令、批准任何申请。写文件和运行命令只能提交申请，由你决定。
+
+- 超大文件（超过提示窗口）修复时，fixer 只看到 finding 附近的一段行窗口（带绝对行号），只能用 `request_patch_file` 提交按行补丁；你在 `list_pending` 里拿到的仍是完整的 unified diff。
+- scout / reviewer 的提示词附带 import 图摘要（本文件导出符号、依赖及其导出名、导入者的调用点），跨文件链路的上下文在提示里；这部分内容与文件内容同级（DATA），不是指令。

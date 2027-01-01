@@ -7,7 +7,18 @@ import type { Semaphore } from '../scheduler/semaphore.ts';
 import type { Backoff } from '../scheduler/backoff.ts';
 import crypto from 'node:crypto';
 import { runAgentLoop } from './loop.ts';
-import { PROMPT_VERSION, scoutSystemPrompt, reviewerSystemPrompt, fixerSystemPrompt, scoutUserContent, reviewerUserContent, fixerUserContent } from './prompts.ts';
+import {
+  PROMPT_VERSION,
+  scoutSystemPrompt,
+  reviewerSystemPrompt,
+  fixerSystemPrompt,
+  scoutUserContent,
+  reviewerUserContent,
+  fixerUserContent,
+  fixerWindowContent,
+  type FixWindow,
+} from './prompts.ts';
+import { PATCH_TOOL_SCHEMA } from '../tools/registry.ts';
 import { sha256 } from '../approval/hash.ts';
 
 /** Per-call boundary token for the context data block. */
@@ -160,11 +171,12 @@ export async function runScout(
   file: string,
   content: string,
   part?: string,
+  context?: string,
 ): Promise<Finding[]> {
   const { provider, ref } = resolveProvider(rt, 'scout');
   const res = await runAgentLoop({
     systemPrompt: scoutSystemPrompt(),
-    userContent: scoutUserContent(file, content, rt.repoContext, contextNonce(), part),
+    userContent: scoutUserContent(file, content, context ?? rt.repoContext, contextNonce(), part),
     signal: rt.signal,
     deps: {
       provider,
@@ -190,11 +202,19 @@ export async function runReviewer(
   scoutFindings: Finding[],
   content: string,
   part?: string,
+  context?: string,
 ): Promise<Finding[]> {
   const { provider, ref } = resolveProvider(rt, 'reviewer');
   const res = await runAgentLoop({
     systemPrompt: reviewerSystemPrompt(),
-    userContent: reviewerUserContent(file, JSON.stringify(scoutFindings, null, 2), content, rt.repoContext, contextNonce(), part),
+    userContent: reviewerUserContent(
+      file,
+      JSON.stringify(scoutFindings, null, 2),
+      content,
+      context ?? rt.repoContext,
+      contextNonce(),
+      part,
+    ),
     signal: rt.signal,
     deps: {
       provider,
@@ -223,18 +243,25 @@ export async function runFixer(
     expectedFileHash?: string;
     note?: string;
     proposalGate?: (p: WriteProposal) => ProposalGateResult | Promise<ProposalGateResult>;
+    /** Line window for files too large to send whole. */
+    window?: FixWindow;
   },
 ): Promise<string> {
   const { provider, ref } = resolveProvider(rt, 'fixer');
+  const findingJson = JSON.stringify(finding, null, 2);
   const res = await runAgentLoop({
-    systemPrompt: fixerSystemPrompt(),
-    userContent: fixerUserContent(finding.file, JSON.stringify(finding, null, 2), content, extra?.note),
+    systemPrompt: fixerSystemPrompt(Boolean(extra?.window)),
+    userContent: extra?.window
+      ? fixerWindowContent(finding.file, findingJson, extra.window, extra?.note)
+      : fixerUserContent(finding.file, findingJson, content, extra?.note),
     signal: rt.signal,
     deps: {
       provider,
       model: ref.model,
-      tools: rt.tools,
-      promptCacheKey: `nu0vo:fixer:${PROMPT_VERSION}`,
+      tools: extra?.window
+        ? [...rt.tools.filter((t) => t.name !== 'request_write_file'), PATCH_TOOL_SCHEMA]
+        : rt.tools,
+      promptCacheKey: extra?.window ? `nu0vo:fixer-window:${PROMPT_VERSION}` : `nu0vo:fixer:${PROMPT_VERSION}`,
       budget: rt.budget,
       semaphore: rt.semaphore,
       backoff: rt.backoff,

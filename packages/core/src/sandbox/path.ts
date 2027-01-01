@@ -1,10 +1,19 @@
 import path from 'node:path';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 
 export class PathEscapeError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'PathEscapeError';
+  }
+}
+
+/** The target file is not the one the caller expected (changed, vanished, appeared). */
+export class StaleWriteError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StaleWriteError';
   }
 }
 
@@ -149,7 +158,8 @@ export function openVerifiedSync(root: string, input: string): { fd: number; sta
   }
 }
 
-/** Relative posix path from root, or throws if outside (lexical + realpath). */export function relativeInRoot(root: string, abs: string): string {
+/** Relative posix path from root, or throws if outside (lexical + realpath). */
+export function relativeInRoot(root: string, abs: string): string {
   const absRoot = path.resolve(root);
   const target = path.resolve(abs);
   const rel = path.relative(absRoot, target);
@@ -164,4 +174,129 @@ export function openVerifiedSync(root: string, input: string): { fd: number; sta
     throw new PathEscapeError(`path escapes project root via link: ${abs}`);
   }
   return toPosix(rel);
+}
+function sha256Hex(buf: Buffer): string {
+  return createHash('sha256').update(buf).digest('hex');
+}
+
+export interface VerifiedWriteResult {
+  /** Written path, relative to root (posix separators). */
+  path: string;
+  before: string | null;
+  afterHash: string;
+}
+
+/**
+ * Replace a file inside `root` atomically.
+ *
+ * The expected hash is checked against the bytes read from the opened handle
+ * (not a separate path read), the new content is written to a temp file in the
+ * same directory and fsynced, and the target inode is re-checked right before
+ * the rename. A swap between check and write ends as StaleWriteError instead of
+ * writing over the wrong file; a crash leaves the original untouched.
+ */
+export function writeVerifiedSync(
+  root: string,
+  input: string,
+  content: string,
+  expectedHash: string | null,
+): VerifiedWriteResult {
+  const abs = resolveInRoot(root, input);
+  let target = abs;
+  let existing: fs.Stats | null = null;
+  try {
+    existing = fs.lstatSync(abs);
+  } catch {
+    existing = null;
+  }
+  if (existing && existing.isSymbolicLink()) {
+    // resolveInRoot already proved the link stays inside root; write through it
+    target = safeRealpath(abs);
+    existing = fs.statSync(target);
+  }
+  if (existing && !existing.isFile()) throw new PathEscapeError(`not a regular file: ${input}`);
+
+  let before: string | null = null;
+  if (existing) {
+    const handle = openVerifiedSync(root, input);
+    let bytes: Buffer;
+    try {
+      bytes = fs.readFileSync(handle.fd);
+    } finally {
+      fs.closeSync(handle.fd);
+    }
+    before = bytes.toString('utf8');
+    if (sha256Hex(bytes) !== (expectedHash ?? '')) {
+      throw new StaleWriteError(`target file changed: ${input}`);
+    }
+    existing = handle.stat;
+  } else if (expectedHash) {
+    throw new StaleWriteError(`target file is missing: ${input}`);
+  }
+
+  const dir = path.dirname(target);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = path.join(
+    dir,
+    `.${path.basename(target)}.${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}.tmp`,
+  );
+  const mode = existing ? existing.mode & 0o777 : 0o644;
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(tmp, 'wx', mode);
+    fs.writeFileSync(fd, content, 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+
+    if (existing) {
+      const now = fs.statSync(target);
+      if (now.dev !== existing.dev || now.ino !== existing.ino) {
+        throw new StaleWriteError(`target file changed while writing: ${input}`);
+      }
+    } else {
+      let appeared = false;
+      try {
+        fs.lstatSync(target);
+        appeared = true;
+      } catch {
+        appeared = false;
+      }
+      if (appeared) throw new StaleWriteError(`target file appeared while writing: ${input}`);
+    }
+    fs.renameSync(tmp, target);
+  } catch (e) {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // ignore
+    }
+    throw e;
+  }
+
+  return {
+    path: toPosix(path.relative(path.resolve(root), target)),
+    before,
+    afterHash: sha256Hex(Buffer.from(content, 'utf8')),
+  };
+}
+
+/** Delete a file inside `root` only when it still hashes to `expectedHash`. */
+export function removeVerifiedSync(root: string, input: string, expectedHash: string): void {
+  const handle = openVerifiedSync(root, input);
+  let bytes: Buffer;
+  try {
+    bytes = fs.readFileSync(handle.fd);
+  } finally {
+    fs.closeSync(handle.fd);
+  }
+  if (sha256Hex(bytes) !== expectedHash) throw new StaleWriteError(`target file changed: ${input}`);
+  fs.rmSync(resolveInRoot(root, input), { force: true });
 }

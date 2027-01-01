@@ -3,7 +3,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import type { ApprovalRequest, AppliedRecord, WriteFilePayload } from '../types.ts';
 import { fileHash } from './hash.ts';
-import { resolveInRoot } from '../sandbox/path.ts';
+import { PathEscapeError, removeVerifiedSync, resolveInRoot, StaleWriteError, writeVerifiedSync } from '../sandbox/path.ts';
 import { isDenied } from '../sandbox/redact.ts';
 import type { AuditLogger } from '../logger.ts';
 
@@ -219,14 +219,24 @@ export class Applier {
       before = null;
     }
 
+    let after: string | undefined;
     try {
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, p.newContent, 'utf8');
+      // Atomic, handle-verified replace: the hash is re-checked from the opened
+      // handle, the new content lands in a temp file and is renamed into place.
+      const written = writeVerifiedSync(this.root, p.path, p.newContent, p.baseFileHash || null);
+      after = written.afterHash;
+      if (before === null) before = written.before;
     } catch (e) {
+      if (e instanceof StaleWriteError) {
+        this.logger.log('approval_stale', { approvalId: req.id, path: p.path, detail: e.message });
+        return {
+          kind: 'stale',
+          message: 'target file changed after the request was made; approval invalidated',
+        };
+      }
+      if (e instanceof PathEscapeError) return { kind: 'error', message: e.message };
       return { kind: 'error', message: `write failed: ${(e as Error).message}` };
     }
-
-    const after = fileHash(abs);
     this.records.set(req.id, {
       approvalId: req.id,
       kind: 'write_file',
@@ -293,13 +303,15 @@ export class Applier {
       return { ok: false, error: 'not_applicable' };
     }
 
-    const current = fileHash(abs);
-    if (current !== rec.afterHash) return { ok: false, error: 'conflict' };
-
-    if (rec.beforeContent === null) {
-      fs.rmSync(abs, { force: true });
-    } else {
-      fs.writeFileSync(abs, rec.beforeContent, 'utf8');
+    try {
+      if (rec.beforeContent === null) {
+        removeVerifiedSync(this.root, rec.path, rec.afterHash ?? '');
+      } else {
+        writeVerifiedSync(this.root, rec.path, rec.beforeContent, rec.afterHash ?? null);
+      }
+    } catch (e) {
+      if (e instanceof StaleWriteError) return { ok: false, error: 'conflict' };
+      return { ok: false, error: 'not_applicable' };
     }
     this.records.delete(approvalId);
     this.logger.log('reverted', { approvalId, path: rec.path });

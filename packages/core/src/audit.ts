@@ -29,10 +29,11 @@ import { Backoff } from './scheduler/backoff.ts';
 import { Budget } from './scheduler/budget.ts';
 import { buildDeps, depsOf, reverseDepsOf, type DepGraph } from './risk/deps.ts';
 import { scoreFiles } from './risk/priority.ts';
+import { buildNeighborContext, combineContext } from './risk/context.ts';
 import { CacheStore } from './cache/cache.ts';
 import { TOOL_SCHEMAS, type ProposalGateResult, type WriteProposal } from './tools/registry.ts';
 import { runScout, runReviewer, runFixer, type AgentRuntime } from './agents/roles.ts';
-import { MAX_PROMPT_CHARS, PROMPT_VERSION } from './agents/prompts.ts';
+import { buildFixWindow, MAX_PROMPT_CHARS, PROMPT_VERSION } from './agents/prompts.ts';
 import { canonicalJson, fileHash, sha256 } from './approval/hash.ts';
 import { globMatch, isDenied, redact } from './sandbox/redact.ts';
 import { openVerifiedSync, PathEscapeError, toPosix } from './sandbox/path.ts';
@@ -725,7 +726,7 @@ export class AuditRun {
         }
         this.budget.reserve(500);
         try {
-          const raw = await runScout(this.runtime, `scout_${file}#${chunk.index}`, file, chunk.text, chunk.label);
+          const raw = await runScout(this.runtime, `scout_${file}#${chunk.index}`, file, chunk.text, chunk.label, this.contextFor(file, content, graph));
           for (const f of raw) {
             if (f.line !== undefined) f.line += chunk.lineOffset;
             if (f.endLine !== undefined) f.endLine += chunk.lineOffset;
@@ -763,6 +764,25 @@ export class AuditRun {
     }
   }
 
+  private neighborCache = new Map<string, string>();
+
+  /**
+   * Prompt context for one file: the project context file plus a cross-file
+   * summary derived from the import graph (exports, imports, call sites in
+   * importers). Cached per file for the duration of the run.
+   */
+  private contextFor(file: string, content: string, graph: DepGraph): string {
+    let neighbor = this.neighborCache.get(file);
+    if (neighbor === undefined) {
+      try {
+        neighbor = buildNeighborContext(this.root, graph, file, content);
+      } catch {
+        neighbor = '';
+      }
+      this.neighborCache.set(file, neighbor);
+    }
+    return combineContext(this.repoContext, neighbor);
+  }
   private replaceFindings(file: string, next: Finding[]): void {
     this.findings = this.findings.filter(
       (f) => f.file !== file || (f.role !== 'scout' && f.role !== 'reviewer'),
@@ -828,6 +848,7 @@ export class AuditRun {
             chunkFindings,
             chunk.text,
             chunk.label,
+            this.contextFor(file, content, graph),
           );
           for (const f of raw) {
             if (f.line !== undefined) f.line += chunk.lineOffset;
@@ -869,13 +890,18 @@ export class AuditRun {
     if (this.cancelled) return;
     const content = this.readFileForModel(finding.file);
     if (content === null) return;
-    if (content.length > MAX_PROMPT_CHARS) {
-      // The fixer must return the complete new file content, so it needs the
-      // whole file in one prompt; files past the prompt window are reported
-      // instead of being fixed against a truncated view.
-      this.addSkipped({ file: finding.file, reason: 'too-large', detail: 'fixer: file exceeds the prompt window' });
-      this.logger.log('fixer_skipped_large', { file: finding.file, chars: content.length });
-      return;
+    // Files past the prompt window are fixed through a line window: the fixer
+    // sees the lines around the finding and proposes a line-range patch, so the
+    // whole file never has to fit in one prompt.
+    const window = content.length > MAX_PROMPT_CHARS ? buildFixWindow(content, finding.line) : undefined;
+    if (window) {
+      this.logger.log('fixer_window', {
+        finding: finding.id,
+        file: finding.file,
+        startLine: window.startLine,
+        endLine: window.endLine,
+        totalLines: window.totalLines,
+      });
     }
     const baseHash = fileHash(path.join(this.root, finding.file)) ?? '';
 
@@ -890,6 +916,7 @@ export class AuditRun {
         targetFile: finding.file,
         expectedFileHash: baseHash,
         proposalGate: (p) => this.routeProposal(finding, p),
+        window,
       });
     } catch (e) {
       if (this.cancelled) return;
@@ -1119,6 +1146,7 @@ export class AuditRun {
         expectedFileHash: baseHash,
         note,
         proposalGate: (p) => this.routeUserNoteProposal(finding, p, note),
+        window: content.length > MAX_PROMPT_CHARS ? buildFixWindow(content, finding.line) : undefined,
       });
     } catch (e) {
       if (e instanceof BudgetExhaustedError) {

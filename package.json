@@ -54,7 +54,8 @@
     "prepack": "npm run build",
     "test": "node --test",
     "typecheck": "tsc --noEmit",
-    "mcp": "node packages/mcp/src/index.ts"
+    "mcp": "node packages/mcp/src/index.ts",
+    "mcp:http": "node packages/mcp/src/index.ts --http"
   },
   "engines": {
     "node": ">=22.18.0"

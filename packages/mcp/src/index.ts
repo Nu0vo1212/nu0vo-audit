@@ -2,10 +2,18 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from './server.ts';
+import { createHttpServer } from './http.ts';
 import type { McpRequest, McpResponse } from './server.ts';
 
-const MAX_LINE_BYTES = 4 * 1024 * 1024;
-const MAX_INFLIGHT = 64;
+function envInt(name: string, fallback: number): number {
+  const raw = process.env[name];
+  const n = raw === undefined ? NaN : Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
+
+/** Configurable over stdio; the HTTP transport takes its own options. */
+const MAX_LINE_BYTES = envInt('NU0VO_MCP_MAX_LINE_BYTES', 4 * 1024 * 1024);
+const MAX_INFLIGHT = envInt('NU0VO_MCP_MAX_INFLIGHT', 64);
 
 export function createStdioServer() {
   const server = new McpServer();
@@ -93,5 +101,29 @@ export function isMainModule(): boolean {
 }
 
 if (isMainModule()) {
-  createStdioServer();
+  if (process.argv.includes('--http') || process.env.NU0VO_MCP_TRANSPORT === 'http') {
+    const host = process.env.NU0VO_HTTP_HOST ?? '127.0.0.1';
+    const port = envInt('NU0VO_HTTP_PORT', 3333);
+    const token = process.env.NU0VO_HTTP_TOKEN ?? '';
+    const handle = createHttpServer({
+      host,
+      port,
+      token,
+      maxBodyBytes: envInt('NU0VO_MCP_MAX_LINE_BYTES', 4 * 1024 * 1024),
+      maxInflight: envInt('NU0VO_MCP_MAX_INFLIGHT', 64),
+      keepAliveMs: envInt('NU0VO_HTTP_KEEPALIVE_MS', 15_000),
+    });
+    handle.server.on('listening', () => {
+      process.stdout.write(
+        `[nu0vo-audit-mcp] http listening on ${handle.url}${token ? ' (bearer auth required)' : ' (no auth: set NU0VO_HTTP_TOKEN)'}\n`,
+      );
+    });
+    const shutdown = () => {
+      handle.close().then(() => process.exit(0));
+    };
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+  } else {
+    createStdioServer();
+  }
 }

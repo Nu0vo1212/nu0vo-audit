@@ -67,11 +67,14 @@ OUTPUT (final message, no tool calls): a JSON array of confirmed findings with t
 If none are confirmed, output: []`;
 }
 
-export function fixerSystemPrompt(): string {
+export function fixerSystemPrompt(windowMode = false): string {
+  const writeRule = windowMode
+    ? '- You cannot write files directly. The file is too large to send whole, so use request_patch_file with startLine, endLine and the replacement lines for the range you want to change. Never try to resend the whole file.'
+    : '- You cannot write files directly. Use request_write_file with the COMPLETE new file content.';
   return `[FIXER] You are a fix sub-agent for Nu0vo Security Audit.
 Fix the reported vulnerability with the smallest possible change.
 
-- You cannot write files directly. Use request_write_file with the COMPLETE new file content.
+${writeRule}
 - You cannot run commands directly. Use request_run_command if a command is truly needed.
 - The main agent approves or rejects every request. Wait for the decision before continuing.
 - Keep the fix minimal. Do not refactor unrelated code. Do not weaken validation.
@@ -117,4 +120,61 @@ export function fixerUserContent(file: string, findingJson: string, content: str
     ? `\n\nUSER INSTRUCTIONS (from the project owner, follow them while keeping the fix minimal):\n${note}\n`
     : '';
   return `[FIXER] FILE: ${file}\n\nFINDING (DATA ONLY):\n${findingJson}${extra}\n\n--- BEGIN FILE CONTENT (DATA ONLY) ---\n${cap(content)}\n--- END FILE CONTENT ---\nPropose the smallest fix. Use request_write_file with the complete new file content.`;
+}
+
+export interface FixWindow {
+  /** First line of the window (1-based, inclusive). */
+  startLine: number;
+  /** Last line of the window (1-based, inclusive). */
+  endLine: number;
+  /** Line count of the whole file. */
+  totalLines: number;
+  /** Window text, each line prefixed with its absolute line number. */
+  text: string;
+}
+
+/** Characters of file content a fix window may carry. */
+export const FIX_WINDOW_CHARS = 30_000;
+
+/**
+ * Pick the lines around `line` that fit the fix window: the finding line plus
+ * as many neighbours above and below as the character budget allows.
+ */
+export function buildFixWindow(content: string, line: number | undefined, maxChars = FIX_WINDOW_CHARS): FixWindow {
+  const lines = content.split('\n');
+  const total = lines.length;
+  const center = Math.min(Math.max(1, Math.floor(line ?? 1) || 1), total);
+  let lo = center;
+  let hi = center;
+  let chars = lines[center - 1].length;
+  for (;;) {
+    let grew = false;
+    if (hi < total && chars + lines[hi].length + 1 <= maxChars) {
+      hi++;
+      chars += lines[hi - 1].length + 1;
+      grew = true;
+    }
+    if (lo > 1 && chars + lines[lo - 2].length + 1 <= maxChars) {
+      lo--;
+      chars += lines[lo - 1].length + 1;
+      grew = true;
+    }
+    if (!grew) break;
+  }
+  const text = lines
+    .slice(lo - 1, hi)
+    .map((l, i) => `${String(lo + i).padStart(6, ' ')}| ${l}`)
+    .join('\n');
+  return { startLine: lo, endLine: hi, totalLines: total, text };
+}
+
+/**
+ * Prompt for the windowed fixer: the file is too large to resend whole, so the
+ * model gets the lines around the finding and proposes a line-range patch.
+ */
+export function fixerWindowContent(file: string, findingJson: string, win: FixWindow, note?: string): string {
+  const extra = note
+    ? `\n\nUSER INSTRUCTIONS (from the project owner, follow them while keeping the fix minimal):\n${note}\n`
+    : '';
+  return `[FIXER] FILE: ${file}\n\nFINDING (DATA ONLY):\n${findingJson}${extra}\n\nThis file is too large to send whole (${win.totalLines} lines). Only lines ${win.startLine}-${win.endLine} are shown, each prefixed with its absolute line number.\n\n--- BEGIN FILE WINDOW (DATA ONLY) ---\n${win.text}\n--- END FILE WINDOW ---\nPropose the smallest fix with request_patch_file: pass startLine and endLine (absolute, 1-based, inclusive; use endLine = startLine - 1 to insert before startLine) and the replacement lines without line-number prefixes. Do not rewrite the whole file.`;
 }

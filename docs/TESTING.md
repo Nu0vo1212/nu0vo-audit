@@ -8,7 +8,7 @@ npm test            # node --test
 npm run build       # 编译到 dist/
 ```
 
-本次结果：**类型检查 0 错误，116 项测试通过，0 失败**（Windows 11 + Node 24.19.0）。
+本次结果：**类型检查 0 错误，129 项测试通过，0 失败**（Windows 11 + Node 24.19.0）。
 
 另用真实 OpenAI 兼容端点（`deepseek-v4.1-flash`）跑过一次完整流程：扫描 → 复核 → 4 次写入申请 → 主模型批准 → 应用，4 个发现全部 `fix-applied`，最终文件同时保留 4 个修复（见下文"真实端点验证"）。
 
@@ -64,7 +64,10 @@ node examples/real-audit.ts
 | `tests/report-export.test.ts` | Markdown/JSON 导出到 `.nu0vo/reports`；`contextFile` 以带 nonce 的围栏进 user 消息、不进 system 提示词；内容伪造围栏被拆；项目外路径照读；缺失或超限直接报错；模型伪造的越界 `file` 回落到被扫文件 |
 | `tests/mcp-v2.test.ts` | MCP 暴露 `revalidate` / `export_report`；`scope` 参数校验报错；`get_report(format=markdown)`、`export_report`、`revalidate` 全链路 |
 | `tests/user-decision.test.ts` | 大改动门禁：超过 `userDecisionLines` 的提案变成决策（问题 / 改动大小 / 改动内容 / 改动原因）而不是审批，文件不动、finding 记 `needs-user`；`apply` 经正常审批路径写入、`skip` 不动文件、`custom` 带用户原话重跑 fixer 并直接写入小改动、空 note 被拒；`escalateApproval` 把待审批转成决策；阈值内小改动仍走审批队列；MCP `list_decisions` / `decide_fix` / `escalate_fix` 全链路 |
-| `tests/large-file.test.ts` | 180k 字符文件按行分段审计：多段请求、`part i/n, lines A-B` 标签、finding 行号换算回绝对行号、日志记 `file_chunked`、不再出现截断提示；超过提示窗口的文件只报不修（`skipped` 写明 fixer 原因）；`get_findings` 分页；`openVerified` 读取并拒绝越界链接；`fake` provider 关闭 / 限制请求保留；默认预算 1,000,000 |
+| `tests/large-file.test.ts` | 180k 字符文件按行分段审计：多段请求、`part i/n, lines A-B` 标签、finding 行号换算回绝对行号、日志记 `file_chunked`、不再出现截断提示；超过提示窗口的文件走窗口补丁修复（窗口提示含绝对行号与 `FILE WINDOW`、只提供 `request_patch_file`、补丁拼回整文件且 diff 只覆盖改动行、日志记 `fixer_window`）；`get_findings` 分页；`openVerified` 读取并拒绝越界链接；`fake` provider 关闭 / 限制请求保留；默认预算 1,000,000 |
+| `tests/atomic-write.test.ts` | `writeVerifiedSync` 原子替换且不留临时文件；哈希不符 / 文件凭空出现即 `StaleWriteError`；根内符号链接写穿、越界链接拒绝；`removeVerifiedSync` 哈希不符不删；`Applier` 的 apply 与 revert 走原子路径；5000 行文件单行改动仍是一行 diff |
+| `tests/context-redaction.test.ts` | 高熵串被遮盖（24+ 字符 / 4.4 bit / 三类字符）、普通代码与十六进制摘要保持可读；跨文件上下文列出导出符号、依赖及其导出名、导入者调用点；scout 提示带 `CROSS-FILE CONTEXT`；`request_patch_file` 校验行号范围 / 无变化 / 受保护文件，补丁拼回整文件（含插入语义） |
+| `tests/http-mcp.test.ts` | HTTP 传输：`POST /mcp` JSON-RPC、批量数组、通知 202、Bearer 鉴权 401、坏 JSON 400、`/health` 免鉴权；`GET /mcp` SSE 流首帧；请求体超限 413、在途超限 429 + `-32000`、未知路由 404 |
 | `tests/continuity.test.ts` | 换模型后 `resume` 仍复用（0 次模型调用、历史带 `resumed` 备注、原模型保留）；history 写 120 条读回仍 120 条；无 git 时 `working` 对比最新快照、`ref` 接受快照 id、无快照覆盖全部、未知 ref 明确失败 |
 
 ## 自审记录（人工执行，不在 `node --test` 内）

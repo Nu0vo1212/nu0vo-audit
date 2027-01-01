@@ -8,21 +8,34 @@ export { ApprovalQueue } from './approval/queue.ts';
 export type { ApproveResult, RejectResult, SubmitInput } from './approval/queue.ts';
 export { Applier, runPwsh } from './approval/apply.ts';
 export { contentHashFor, fileHash, hashOfContent, sha256, canonicalJson } from './approval/hash.ts';
-export { resolveInRoot, relativeInRoot, PathEscapeError, toPosix } from './sandbox/path.ts';
-export { isDenied, redact, globMatch, DEFAULT_DENY } from './sandbox/redact.ts';
+export {
+  resolveInRoot,
+  relativeInRoot,
+  openVerified,
+  openVerifiedSync,
+  writeVerifiedSync,
+  removeVerifiedSync,
+  PathEscapeError,
+  StaleWriteError,
+  toPosix,
+} from './sandbox/path.ts';
+export type { VerifiedWriteResult } from './sandbox/path.ts';
+export { isDenied, redact, redactHighEntropy, shannonEntropy, globMatch, DEFAULT_DENY } from './sandbox/redact.ts';
 export { unifiedDiff } from './diff.ts';
 export { Semaphore } from './scheduler/semaphore.ts';
 export { Backoff } from './scheduler/backoff.ts';
 export { Budget } from './scheduler/budget.ts';
 export { buildDeps, depsOf, reverseDepsOf } from './risk/deps.ts';
+export { buildNeighborContext, exportedNames, combineContext } from './risk/context.ts';
 export { scoreFiles } from './risk/priority.ts';
 export { CacheStore } from './cache/cache.ts';
-export { TOOL_SCHEMAS, executeTool } from './tools/registry.ts';
+export { TOOL_SCHEMAS, PATCH_TOOL_SCHEMA, executeTool } from './tools/registry.ts';
 export type { ToolContext } from './tools/registry.ts';
 export { runAgentLoop } from './agents/loop.ts';
 export { runScout, runReviewer, runFixer, parseFindings, extractJson } from './agents/roles.ts';
 export type { AgentRuntime } from './agents/roles.ts';
-export { PROMPT_VERSION } from './agents/prompts.ts';
+export { PROMPT_VERSION, MAX_PROMPT_CHARS, FIX_WINDOW_CHARS, buildFixWindow, fixerWindowContent } from './agents/prompts.ts';
+export type { FixWindow } from './agents/prompts.ts';
 export { AuditLogger } from './logger.ts';
 export { computeFindingId, assignFindingIds, mergeFindingState } from './findings/id.ts';
 export { StateStore, loadProjectId } from './state/records.ts';

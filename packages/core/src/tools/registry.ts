@@ -120,6 +120,24 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   },
 ];
 
+export const PATCH_TOOL_SCHEMA: ToolSchema = {
+  name: 'request_patch_file',
+  description:
+    'Submit a line-range patch for a file too large to resend whole. Replaces lines startLine..endLine (1-based, inclusive; endLine = startLine - 1 inserts before startLine) with replacement. The write is NOT applied until the main agent approves. Blocks until a decision is made.',
+  parameters: {
+    type: 'object',
+    properties: {
+      path: { type: 'string', description: 'Path relative to the project root' },
+      startLine: { type: 'integer', description: 'First line to replace (1-based, inclusive)' },
+      endLine: { type: 'integer', description: 'Last line to replace (1-based, inclusive); startLine - 1 inserts' },
+      replacement: { type: 'string', description: 'Replacement lines without line-number prefixes; empty deletes the range' },
+      reason: { type: 'string', description: 'Why this change is needed (reference only)' },
+    },
+    required: ['path', 'startLine', 'endLine', 'replacement'],
+    additionalProperties: false,
+  },
+};
+
 function truncate(s: string, max = 8000): string {
   if (s.length <= max) return s;
   return s.slice(0, max) + `\n...[truncated ${s.length - max} chars]`;
@@ -296,9 +314,24 @@ async function requestWriteTool(args: Record<string, unknown>, ctx: ToolContext)
   if (ctx.expectedFileHash !== undefined && ctx.targetFile === rel && baseFileHash !== ctx.expectedFileHash) {
     return `ERROR: ${rel} changed since it was read; re-read the file and submit a new request based on the current content.`;
   }
-  const diff = unifiedDiff(oldContent, newContent, rel, rel);
-
   const reason = args.reason ? String(args.reason) : undefined;
+  return submitWrite(ctx, rel, oldContent, newContent, baseFileHash, reason);
+}
+
+/**
+ * Shared write path for `request_write_file` and `request_patch_file`: build
+ * the diff, give the audit gate a chance to route large changes to the project
+ * owner, then queue the write and wait for the decision.
+ */
+async function submitWrite(
+  ctx: ToolContext,
+  rel: string,
+  oldContent: string | null,
+  newContent: string,
+  baseFileHash: string,
+  reason: string | undefined,
+): Promise<string> {
+  const diff = unifiedDiff(oldContent, newContent, rel, rel);
 
   // Large changes are routed to the project owner by the audit instead of
   // going straight to the approval queue.
@@ -327,6 +360,73 @@ async function requestWriteTool(args: Record<string, unknown>, ctx: ToolContext)
 
   const d = await decision;
   return formatDecision(d);
+}
+
+/**
+ * Line-range patch for files too large to send whole: the fixer sends only the
+ * lines it wants to change and the full new content is rebuilt here, so the
+ * approval still carries a complete diff.
+ */
+async function requestPatchTool(args: Record<string, unknown>, ctx: ToolContext): Promise<string> {
+  const rel = normalizeRel(String(args.path ?? ''));
+  if (!rel) return 'ERROR: empty path';
+  if (isDenied(rel, ctx.root)) {
+    ctx.logger.log('tool_denied', { tool: 'request_patch_file', path: rel, reason: 'protected' });
+    return `ERROR: access denied for protected file: ${rel}`;
+  }
+  try {
+    resolveInRoot(ctx.root, rel);
+  } catch (e) {
+    ctx.logger.log('tool_denied', { tool: 'request_patch_file', path: rel, reason: 'escape' });
+    return `ERROR: ${(e as Error).message}`;
+  }
+
+  const startLine = Number(args.startLine);
+  const endLine = Number(args.endLine);
+  if (!Number.isInteger(startLine) || !Number.isInteger(endLine)) {
+    return 'ERROR: startLine and endLine must be integers';
+  }
+  const replacement = String(args.replacement ?? '');
+
+  let oldContent: string;
+  try {
+    const handle = await openVerified(ctx.root, rel);
+    try {
+      oldContent = await handle.readFile({ encoding: 'utf8' });
+    } finally {
+      await handle.close();
+    }
+  } catch (e) {
+    if (e instanceof PathEscapeError) {
+      ctx.logger.log('tool_denied', { tool: 'request_patch_file', path: rel, reason: 'escape' });
+      return `ERROR: ${e.message}`;
+    }
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return `ERROR: file not found: ${rel}`;
+    return `ERROR: ${(e as Error).message}`;
+  }
+
+  const baseFileHash = fileHash(resolveInRoot(ctx.root, rel)) ?? '';
+  if (ctx.expectedFileHash !== undefined && ctx.targetFile === rel && baseFileHash !== ctx.expectedFileHash) {
+    return `ERROR: ${rel} changed since it was read; re-read the file and submit a new request based on the current content.`;
+  }
+
+  const eol = oldContent.includes('\r\n') ? '\r\n' : '\n';
+  const lines = oldContent.split(/\r?\n/);
+  const total = lines.length;
+  if (startLine < 1 || startLine > total + 1) {
+    return `ERROR: startLine out of range (1..${total + 1})`;
+  }
+  if (endLine < startLine - 1) return 'ERROR: endLine must be >= startLine - 1';
+  if (endLine > total) return `ERROR: endLine out of range (max ${total})`;
+
+  const replacementLines = replacement.length === 0 ? [] : replacement.split(/\r?\n/);
+  const nextLines = [...lines.slice(0, startLine - 1), ...replacementLines, ...lines.slice(endLine)];
+  const newContent = nextLines.join(eol);
+  if (newContent === oldContent) return 'ERROR: the patch does not change the file';
+
+  const reason = args.reason ? String(args.reason) : undefined;
+  ctx.logger.log('patch_proposed', { path: rel, startLine, endLine, agentId: ctx.agentId });
+  return submitWrite(ctx, rel, oldContent, newContent, baseFileHash, reason);
 }
 
 async function requestRunTool(args: Record<string, unknown>, ctx: ToolContext): Promise<string> {
@@ -377,6 +477,8 @@ export async function executeTool(
       return searchTool(args, ctx);
     case 'request_write_file':
       return requestWriteTool(args, ctx);
+    case 'request_patch_file':
+      return requestPatchTool(args, ctx);
     case 'request_run_command':
       return requestRunTool(args, ctx);
     default:

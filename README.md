@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/version-0.1.0-blue" alt="Version">
   <img src="https://img.shields.io/badge/node-%3E%3D22.18-brightgreen" alt="Node">
   <img src="https://img.shields.io/badge/protocol-MCP%20stdio-orange" alt="Protocol">
-  <img src="https://img.shields.io/badge/tests-116%20passing-success" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-129%20passing-success" alt="Tests">
   <img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="License">
 </p>
 
@@ -28,7 +28,7 @@ Nu0vo Security Audit 是一个**调度子模型做代码安全审计和修复**�
 
 ### 角色与权限分离
 
-子模型只有四个工具，且**不存在任何审批能力**：
+子模型只有四个常驻工具（超大文件修复时额外多一个按行补丁工具），且**不存在任何审批能力**：
 
 | 工具 | 行为 | 约束 |
 |---|---|---|
@@ -36,6 +36,7 @@ Nu0vo Security Audit 是一个**调度子模型做代码安全审计和修复**�
 | `search` | 直接执行 | 搜索根限定项目目录内；结果同样过滤受保护文件 |
 | `request_write_file` | 生成 diff、入队、挂起等待 | 只能申请，不能直接写 |
 | `request_run_command` | 入队、挂起等待 | 只能申请，不能直接执行 |
+| `request_patch_file` | 生成 diff、入队、挂起等待 | 仅在超大文件的窗口模式下提供，替换行区间，不允许整文件重写 |
 
 审批队列只在 core 内部与 MCP 层持有。子模型工具列表里没有 `approve` / `reject` / `start_audit` / `get_status`，也没有任何文件或网络途径写入队列。
 
@@ -119,7 +120,7 @@ pending ──reject──► rejected                              approved
 - 命令固定通过 `pwsh -NoProfile -NonInteractive -Command` 执行，cwd 限定项目内，子进程默认剔除 provider 密钥环境变量，输出截断到 64KB（保头 32KB + 保尾 32KB）。
 - 命令原文即执行内容，core 不做任何改写或拼接。
 - 项目上下文走 user 消息里的随机 nonce 围栏，不进 system 提示词；注入前脱敏、剥离控制字符，并拆掉内容里伪造的围栏标记。
-- 读文件先打开句柄再比对 `dev`/`ino`（`openVerified`），"先校验后打开"的窗口关闭；写文件仍有"校验哈希 → 落盘"的毫秒级窗口，由 stale 校验与 `revert` 兜底。
+- 读文件先打开句柄再比对 `dev`/`ino`（`openVerified`）；写文件走 `writeVerifiedSync`：句柄内哈希校验 → 同目录临时文件 → `fsync` → `rename` 前再核 `dev`/`ino`，中途被换即 `StaleWriteError`（批准作废），读和写都不再有"先校验后打开/落盘"的窗口。
 
 ### 可审计与撤销
 
@@ -275,6 +276,18 @@ node examples/real-audit.ts
 | `maxContextBytes` | `1048576` | `contextFile` 大小上限，超出报错 |
 | `projectId` | `.nu0vo/project.json` 中的 id | 稳定 finding ID 的命名空间 |
 
+## 传输方式
+
+MCP 服务支持两种传输，共用同一个 `McpServer` 实现：
+
+- **stdio**（默认）：`node packages/mcp/src/index.ts`，一行一条 JSON-RPC，`bin: nu0vo-audit-mcp`。
+- **HTTP / SSE**：`npm run mcp:http`（等价于 `node packages/mcp/src/index.ts --http` 或 `NU0VO_MCP_TRANSPORT=http`）。
+  - `POST /mcp`：JSON-RPC 请求与通知（通知返回 202），支持批量数组；响应 `Content-Type: application/json`。
+  - `GET /mcp`：Server-Sent Events 流（`text/event-stream`，首帧 `: connected`，随后 `event: endpoint` 与定期 `event: ping` 心跳）。
+  - `GET /health`：`{ ok, name, tools, inflight }`，不需要鉴权。
+  - 鉴权：设置 `NU0VO_HTTP_TOKEN` 后，除 `/health` 外每个请求都要带 `Authorization: Bearer <token>`，常量时间比较；留空则不做鉴权。
+  - 上限：请求体 `NU0VO_MCP_MAX_LINE_BYTES`（默认 4 MiB，超出 413）、在途请求 `NU0VO_MCP_MAX_INFLIGHT`（默认 64，超出 429 + `-32000`）、响应 `NU0VO_MCP_MAX_RESPONSE`（默认 400,000 字符）、心跳 `NU0VO_HTTP_KEEPALIVE_MS`（默认 15000）。
+  - 监听地址 `NU0VO_HTTP_HOST`（默认 `127.0.0.1`）、端口 `NU0VO_HTTP_PORT`（默认 3333）。
 ## 目录结构
 
 ```
@@ -291,9 +304,9 @@ nu0vo-audit/
 │   └── real-audit.ts     # 真实端点完整流程脚本
 ├── packages/
 │   ├── core/src/         # provider、沙盒、审批、调度、风险排序、缓存、agent loop、编排
-│   └── mcp/src/          # stdio JSON-RPC MCP 服务
+│   └── mcp/src/          # MCP 服务：stdio JSON-RPC 与 HTTP/SSE 两种传输
 ├── dist/                 # npm run build 产物（发布包入口）
-└── tests/                # 115 项测试
+└── tests/                # 129 项测试
 ```
 
 ## 测试与质量
@@ -303,7 +316,7 @@ npm run typecheck   # tsc --noEmit
 npm test            # node --test
 ```
 
-本次结果：**类型检查 0 错误，116 项测试通过，0 失败**（Windows 11 + Node 24.19.0）。CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令。
+本次结果：**类型检查 0 错误，129 项测试通过，0 失败**（Windows 11 + Node 24.19.0）。CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令。
 
 覆盖：
 
@@ -323,7 +336,11 @@ npm test            # node --test
 - 复核三态（`confirmed` / `fixed` / `false-positive`）与结论落盘；按 finding ID 对齐（改标题但回传 id 仍确认；同类同行号但不同标题不再误配）；重复复核走缓存 0 次模型调用；审计进行中拒绝复核
 - Markdown / JSON 导出（含 `decisions` 段）；`contextFile` 走 user 消息的 nonce 围栏（不进 system 提示词、伪造围栏被拆、项目外路径可读、缺失或超限直接报错）；模型伪造 `file` 路径回落
 - 大改动门禁：超过 `userDecisionLines` 的提案变成决策（问题 / 改动大小 / 改动内容 / 改动原因），`apply` 写入并留审批记录，`skip` 不动文件，`custom` 带用户原话重跑 fixer，`escalate_fix` 把待审批升级给用户，小改动仍直走审批队列；MCP 三个新工具全链路
-- 大文件分段：180k 字符的文件按行切块审计、finding 行号换算回绝对行号、日志记 `file_chunked`；超过提示窗口的文件只报不修（`skipped` 写明原因）
+- 大文件分段：180k 字符的文件按行切块审计、finding 行号换算回绝对行号、日志记 `file_chunked`；超过提示窗口的文件改用窗口补丁修复（窗口提示含绝对行号、只提供 `request_patch_file`、补丁拼回整文件且 diff 只覆盖改动行、越界/无变化/受保护文件被拒）
+- 跨文件上下文：import 图摘要（导出符号、依赖及其导出名、导入者调用点）进入 scout / reviewer 的 DATA 块
+- 脱敏高熵检测：24 字符以上、4.4 bit/字符、混合字母数字的随机串被遮盖，普通代码与十六进制摘要保持可读
+- 原子写：`writeVerifiedSync` 句柄校验 + 临时文件 + `fsync` + inode 复核 + `rename`，不留临时文件，符号链接只写根内目标；`removeVerifiedSync` 哈希不符不删；`Applier` 的 apply 与 revert 都走这套
+- HTTP / SSE 传输：`POST /mcp` JSON-RPC（含批量与通知 202）、`GET /mcp` SSE 流与心跳、`/health`、Bearer 鉴权（常量时间比较）、请求体 413、在途 429、未知路由 404
 - 其他：命令输出保头保尾 + 省略标记；`get_findings` 分页；`fake` provider 可关闭 / 限制请求保留；默认预算 1,000,000；`openVerified` 读路径校验
 
 另用真实 OpenAI 兼容端点（`deepseek-v4.1-flash`）跑通完整流程：4 个发现全部 `fix-applied`，最终文件同时保留 4 个修复。第一次真实运行暴露的并发覆盖问题已修复并加了回归测试。
@@ -338,19 +355,18 @@ npm test            # node --test
 
 - **性能未压测**：万级文件的大仓库没有压测。
 - **限流退避未端到端**：`Backoff` 只有单元测试，没有在真实 429 响应下跑完一次审计。
-- **脱敏覆盖有限**：只覆盖常见已知格式；高熵随机字符串检测未实现；脱敏的误报/漏报没有评估过。
-- **传输只有 stdio**：HTTP / SSE 未实现。
+- **脱敏误报/漏报未评估**：高熵检测阈值（24 字符、4.4 bit/字符、三类字符）没有在真实仓库上统计过误报与漏报。
 - **符号链接测试会跳过**：在无法创建符号链接的环境（权限不足）提前返回，不报错。
 - **并发调度验证有限**：并发/预算逻辑只在假模型下验证，没有在真实网络抖动下验证。
 
 ### 硬性上限与已知取舍
 
-- **单文件上限**：超过 `maxFileBytes`（默认 512KB）的文件跳过并标记 `too-large`。低于上限但超过提示窗口（60,000 字符）的文件按行分段审计（每段标 `part i/n, lines A-B`，finding 行号自动换算回绝对行号）；超过提示窗口的文件只报不修，`skipped` 里以 `too-large` + `fixer:` 说明。
+- **单文件上限**：超过 `maxFileBytes`（默认 512KB）的文件跳过并标记 `too-large`。低于上限但超过提示窗口（60,000 字符）的文件：扫描按行分段（每段标 `part i/n, lines A-B`，finding 行号自动换算回绝对行号）；修复走**窗口补丁模式**——只把 finding 前后能装进 30,000 字符的行（带绝对行号）交给 fixer，模型用 `request_patch_file(startLine, endLine, replacement)` 回补丁，core 拼回完整文件再生成 diff，窗口模式下不再提供整文件写入工具。
+- **跨文件上下文**：scout / reviewer 的提示词里附带 import 图摘要（本文件导出符号、它 import 了谁及其导出名、谁 import 了它以及调用点行），放在同一个 nonce 围栏的 DATA 块里，单个文件最多 6,000 字符。
 - **命令输出截断**：保留头 32KB + 尾 32KB，中间一行 `… N bytes omitted …`，标记 `truncated`（失败原因通常在尾部，所以尾部必须留）。
-- **MCP 单行上限**：stdin 一行最大 4MB，超长丢弃并返回 `-32700 line too long`；响应超过 400,000 字符时替换为提示（改用 `get_findings` 的 `limit`/`offset` 分页，或用 `export_report` 落盘），`get_report` / `export_report` 超限时返回落盘路径与摘要。
-- **MCP 并发上限**：在途请求最多 64，超出返回 `-32000`。
+- **MCP 上限全部可调**：请求体 `NU0VO_MCP_MAX_LINE_BYTES`（默认 4 MiB，超出 413）、在途请求 `NU0VO_MCP_MAX_INFLIGHT`（默认 64，超出 429 + `-32000`）、响应 `NU0VO_MCP_MAX_RESPONSE`（默认 400,000 字符，超出换成提示：用 `get_findings` 的 `limit`/`offset` 分页或 `export_report` 落盘）。
 - **单 agent 步数**：`maxStepsPerAgent` 默认 12，`maxFixFindings` 默认 10，`tokenBudget` 默认 1000000（`0` 为不限）——可调，但超限即停止；`userDecisionLines` 默认 40（`0` 关闭大改动门禁）。
-- **读路径 TOCTOU 已关闭**：`openVerified` 先打开文件句柄，再比对句柄与已校验 realpath 的 `dev`/`ino`，换链接的窗口消失。写路径仍是“校验哈希 → 落盘”，靠 approval 的 stale 校验与 `revert` 兜底。`fake` provider 默认保留请求供测试断言，可用 `fakeOptions: { keepRequests: false }` 或 `maxRetained` 限制。
+- **写路径已原子化**：`writeVerifiedSync` 从已打开的句柄读内容并核对哈希，新内容写到同目录临时文件并 `fsync`，`rename` 前再核对一次 `dev`/`ino`；文件在中途被换 → `StaleWriteError` → 批准作废（`stale`）。读路径用 `openVerified` 做同样的句柄校验。`revert` 走同一套路径。`fake` provider 默认保留请求供测试断言，可用 `fakeOptions: { keepRequests: false }` 或 `maxRetained` 限制。
 
 ## License
 

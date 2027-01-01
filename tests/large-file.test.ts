@@ -90,26 +90,75 @@ test('a file larger than the prompt window is audited in chunks with line offset
   }
 });
 
-test('a file above the fixer prompt window is reported, not fixed', async () => {
-  const root = makeTempProject({ 'a.ts': bigFile() });
+test('a file above the fixer prompt window is fixed through a line window', async () => {
+  const content = bigFile();
+  const root = makeTempProject({ 'a.ts': content });
   const script: FakeScript = {
     entries: [
-      { match: 'eval(userInput); // vulnerable', turns: [{ content: findingJson('a.ts', 1) }] },
+      // the fixer entry comes first: the window text also contains the
+      // vulnerable line, which the scout entry matches on
+      {
+        match: '[FIXER] FILE: a.ts',
+        turns: [
+          {
+            toolCalls: [
+              {
+                name: 'request_patch_file',
+                arguments: {
+                  path: 'a.ts',
+                  startLine: 3500,
+                  endLine: 3500,
+                  replacement: 'Number(userInput); // fixed',
+                  reason: 'drop eval',
+                },
+              },
+            ],
+          },
+          { content: 'patched' },
+        ],
+      },
       { match: '[REVIEWER] FILE: a.ts', turns: [{ content: findingJson('a.ts', 1) }] },
+      { match: 'eval(userInput); // vulnerable', turns: [{ content: findingJson('a.ts', 1) }] },
     ],
     defaultContent: '[]',
   };
   try {
     const run = startAudit(config(root, script, { maxFixFindings: 1 }));
+    const pending = await waitFor(() => run.listPending()[0]);
+    assert.equal(pending.kind, 'write_file');
+    const res = await run.approve(pending.id, pending.contentHash, 'main-agent');
+    assert.equal(res.ok, true);
     const report = await run.done;
+
     assert.equal(report.state, 'completed');
-    assert.equal(report.findings.length, 1);
-    const skip = report.skipped.find((s) => s.file === 'a.ts' && s.reason === 'too-large');
-    assert.ok(skip, 'the fixer skip is reported');
-    assert.match(String(skip!.detail), /fixer: file exceeds the prompt window/);
-    // the fixer was never asked to rewrite the whole file
-    const reqs = (run as any).providers.fake.requests as { messages: { content: string }[] }[];
-    assert.ok(!reqs.some((r) => r.messages.some((m) => m.content.includes('[FIXER] FILE: a.ts'))));
+    assert.ok(!report.skipped.some((s) => s.file === 'a.ts' && s.reason === 'too-large'), 'no fixer skip');
+    assert.equal(report.findings[0].status, 'fix-applied');
+
+    // the whole file was rebuilt from the patch, not replaced by the snippet
+    const after = readFile(root, 'a.ts').split('\n');
+    assert.equal(after.length, content.split('\n').length);
+    assert.equal(after[3499], 'Number(userInput); // fixed');
+    assert.equal(after[3498], content.split('\n')[3498]);
+    assert.equal(after[3500], content.split('\n')[3500]);
+
+    // the diff in the approval covers exactly one line
+    assert.ok(pending.payload.kind === 'write_file');
+    const changed = pending.payload.diff.split('\n').filter((l) => (l.startsWith('+') || l.startsWith('-')) && !l.startsWith('+++') && !l.startsWith('---'));
+    assert.equal(changed.length, 2);
+
+    // the fixer only saw a window, and the window carried the patch tool
+    const reqs = (run as any).providers.fake.requests as { messages: { role: string; content: string }[]; tools?: { name: string }[] }[];
+    const fixerReq = reqs.find((r) => r.messages.some((m) => m.content.includes('[FIXER] FILE: a.ts')))!;
+    assert.ok(fixerReq, 'fixer was called');
+    const user = fixerReq.messages.find((m) => m.role === 'user')!.content;
+    assert.match(user, /FILE WINDOW/);
+    assert.match(user, /lines 3\d\d\d-3\d\d\d/);
+    assert.ok(user.length < 40_000, `window prompt must stay small, got ${user.length}`);
+    assert.ok((fixerReq.tools ?? []).some((t) => t.name === 'request_patch_file'), 'patch tool is offered');
+    assert.ok(!(fixerReq.tools ?? []).some((t) => t.name === 'request_write_file'), 'whole-file write is not offered in window mode');
+
+    const log = fs.readFileSync(path.join(root, '.nu0vo', 'logs', `${run.id}.jsonl`), 'utf8');
+    assert.match(log, /"type":"fixer_window"/);
   } finally {
     cleanup(root);
   }

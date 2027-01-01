@@ -32,7 +32,11 @@ export interface McpResponse {
 const SERVER_INFO = { name: 'nu0vo-audit-mcp', version: '0.1.0' };
 const DEFAULT_PROTOCOL = '2024-11-05';
 /** Characters a single response may carry before it is replaced by a notice. */
-const MAX_RESPONSE_CHARS = 400_000;
+const MAX_RESPONSE_CHARS = (() => {
+  const raw = process.env.NU0VO_MCP_MAX_RESPONSE;
+  const n = raw === undefined ? NaN : Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 400_000;
+})();
 
 const SKILL_PATH = path.resolve(fileURLToPath(new URL('../../../SKILL.md', import.meta.url)));
 
