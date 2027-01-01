@@ -40,6 +40,8 @@ export interface AgentRuntime {
   models: Record<Role, ModelRef>;
   tools: ToolSchema[];
   maxSteps: number;
+  /** Tool calls allowed per agent; after that the model is called with no tools. */
+  maxToolCalls?: number;
   commandTimeoutMs: number;
   signal?: AbortSignal;
   /** Optional project context (INFO.md), injected as data. */
@@ -174,16 +176,19 @@ export async function runScout(
   content: string,
   part?: string,
   context?: string,
+  tools?: ToolSchema[],
 ): Promise<Finding[]> {
   const { provider, ref } = resolveProvider(rt, 'scout');
+  const offered = tools ?? rt.tools;
   const res = await runAgentLoop({
-    systemPrompt: scoutSystemPrompt(),
+    systemPrompt: scoutSystemPrompt(offered.length === 0),
     userContent: scoutUserContent(file, content, context ?? rt.repoContext, contextNonce(), part),
     signal: rt.signal,
     deps: {
       provider,
       model: ref.model,
-      tools: rt.tools,
+      tools: offered,
+      maxToolCalls: rt.maxToolCalls,
       promptCacheKey: `nu0vo:scout:${PROMPT_VERSION}`,
       budget: rt.budget,
       semaphore: rt.semaphore,
@@ -222,6 +227,7 @@ export async function runReviewer(
       provider,
       model: ref.model,
       tools: rt.tools,
+      maxToolCalls: rt.maxToolCalls,
       promptCacheKey: `nu0vo:reviewer:${PROMPT_VERSION}`,
       budget: rt.budget,
       semaphore: rt.semaphore,
@@ -272,6 +278,7 @@ export async function runFixer(
       semaphore: rt.semaphore,
       backoff: rt.backoff,
       maxSteps: rt.maxSteps,
+      maxToolCalls: rt.maxToolCalls,
       toolContext: toolContextFor(rt, agentId, 'fixer', finding.id, extra),
       onUsage: rt.onUsage,
       logger: rt.logger,

@@ -65,6 +65,8 @@ start_audit({ root: "<项目路径>", models: { scout, reviewer, fixer }, tokenB
 → 可选：revalidate({ auditId }) → export_report({ auditId, format: 'markdown' })
 ```
 
+大仓库不要直接全量深审 先按 4.3 跑一遍 `auditMode: 'scan'` 再按模块 `auditMode: 'full'`
+
 ## 4.1 范围、恢复与上下文
 
 - `scope: { mode: 'all' }`（默认）审计全部文件
@@ -103,6 +105,30 @@ start_audit({ root: "<项目路径>", models: { scout, reviewer, fixer }, tokenB
    - 不改 → `{ decisionId, choice: 'skip', note? }`：代码不动 finding 记 `fix-rejected`
    - 其他 → `{ decisionId, choice: 'custom', note: '<用户原话>' }`：fixer 带着这句话重跑；改小了直接写入 仍然过大就生成新决策 回到第 1 步
 5. 阈值以内的改动仍按第 3 节审批 你自己觉得某个待审批的写入太大或太冒险时 用 `escalate_fix({ requestId, note? })` 把它升级为决策 再走上面的流程
+
+## 4.3 两阶段：先批量扫描 再按模块深度审计
+
+大仓库一上来就全量深审又慢又贵 先 `auditMode: 'scan'` 全仓过一遍 再挑模块 `auditMode: 'full'` 深审
+
+1. **批量扫描**（`auditMode: 'scan'`）：每个文件只发一次 scout 调用 不给工具 不跑 reviewer 不跑 fixer 产出只有 scout 级别的线索（`finding.role === 'scout'` 没有 verdict）
+
+   ```
+   start_audit({ root, auditMode: 'scan', include: ['src/**'] })
+   → 轮询 get_status 到 completed
+   → get_findings({ auditId }) 按 severity 与文件聚合 找出高风险模块
+   ```
+
+2. **按模块深审**（`auditMode: 'full'` 默认值 可省略）：把上一步命中的目录或文件清单交给 full 模式 走正常的审批流程（第 3 节）与决策流程（第 4.2 节）
+
+   ```
+   start_audit({ root, auditMode: 'full', include: ['src/auth/**', 'src/api/**'], resume: true })
+   ```
+
+   模块边界用 `include` 给目录或文件清单 多个模块依次跑 每跑完一个再决定下一个
+
+3. **分工**：scan 只回答「哪里有坑」 full 里 reviewer 只复核 scout 有发现的文件 fixer 只对 reviewer 确认的 critical / high / medium 出修复提案（最多 `maxFixFindings` 默认 10 条）
+
+两个模式都可用 `maxToolCallsPerAgent`（默认 12）限制每个子代理的工具调用次数 用完后模型会被要求直接作答 不会无限搜索 scan 模式报告的 `mode` 字段为 `scan`
 
 ## 5. 报告中的未覆盖文件
 

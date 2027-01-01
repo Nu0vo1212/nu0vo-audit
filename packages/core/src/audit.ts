@@ -7,6 +7,7 @@ import type {
   AuditConfig,
   AuditReport,
   AuditScope,
+  AuditMode,
   AuditState,
   AuditStatus,
   DecisionChoice,
@@ -191,6 +192,10 @@ export class AuditRun {
   private maxFixFindings: number;
   /** Changed lines above which a fix goes to the project owner for a decision. */
   private userDecisionLines: number;
+  /** full = scout + review + fix; scan = one tool-less scout pass per file. */
+  private auditMode: AuditMode;
+  /** Tool calls allowed per agent before the model is called without tools. */
+  private maxToolCalls: number;
   /** Fix proposals handed to the project owner (large changes). */
   decisions: DecisionRequest[] = [];
   /** Payload behind each decision, so `apply` can be carried out later. */
@@ -279,6 +284,8 @@ export class AuditRun {
     this.maxFileBytes = intAtLeast(config.maxFileBytes, 4 * 1024 * 1024, 1);
     this.maxFixFindings = intAtLeast(config.maxFixFindings, 10, 0);
     this.userDecisionLines = intAtLeast(config.userDecisionLines, 40, 0);
+    this.auditMode = config.auditMode === 'scan' ? 'scan' : 'full';
+    this.maxToolCalls = intAtLeast(config.maxToolCallsPerAgent, 12, 1);
 
     this.semaphore = new Semaphore(config.concurrency ?? 4);
     this.backoff = new Backoff();
@@ -295,6 +302,7 @@ export class AuditRun {
       models: this.models,
       tools: TOOL_SCHEMAS as ToolSchema[],
       maxSteps: intAtLeast(config.maxStepsPerAgent, 20, 1),
+      maxToolCalls: this.maxToolCalls,
       commandTimeoutMs: intAtLeast(config.commandTimeoutMs, 120_000, 1),
       signal: this.abort.signal,
       repoContext: this.repoContext,
@@ -351,6 +359,10 @@ export class AuditRun {
     await Promise.all(scored.map((s) => this.scoutFile(s.file, graph)));
     if (this.cancelled) return this.buildReport();
 
+    if (this.auditMode === 'scan') {
+      // scan mode: the scout findings are the deliverable — no review pass, no fixes
+      this.logger.log('scan_mode_done', { findings: this.findings.length, files: this.covered.length });
+    } else {
     // Phase 2: reviewer only on files with scout findings.
     const byFile = new Map<string, Finding[]>();
     for (const f of this.findings) {
@@ -373,6 +385,7 @@ export class AuditRun {
       )
       .slice(0, this.maxFixFindings);
     await Promise.all(fixTargets.map((f) => this.withFileLock(f.file, () => this.fixFinding(f))));
+    }
     if (this.cancelled) {
       this.settleCancel();
       return this.buildReport();
@@ -790,7 +803,15 @@ export class AuditRun {
         }
         this.budget.reserve(500);
         try {
-          const raw = await runScout(this.runtime, `scout_${file}#${chunk.index}`, file, chunk.text, chunk.label, this.contextFor(file, content, graph));
+          const raw = await runScout(
+            this.runtime,
+            `scout_${file}#${chunk.index}`,
+            file,
+            chunk.text,
+            chunk.label,
+            this.contextFor(file, content, graph),
+            this.auditMode === 'scan' ? [] : undefined,
+          );
           for (const f of raw) {
             if (f.line !== undefined) f.line += chunk.lineOffset;
             if (f.endLine !== undefined) f.endLine += chunk.lineOffset;
@@ -1724,6 +1745,7 @@ export class AuditRun {
       resumed: this.resumed,
       scopeSource: this.scopeSource,
       decisions: this.decisions.map((d) => ({ ...d })),
+      mode: this.auditMode,
       error: this.error,
     };
   }

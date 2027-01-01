@@ -16,6 +16,8 @@ export interface LoopDeps {
   semaphore: Semaphore;
   backoff: Backoff;
   maxSteps: number;
+  /** Tool calls allowed in this agent; once spent the model is called with no tools. */
+  maxToolCalls?: number;
   toolContext: ToolContext;
   onUsage?: (u: Usage) => void;
   logger: AuditLogger;
@@ -41,6 +43,9 @@ export async function runAgentLoop(opts: {
 
   const total: Usage = { input: 0, output: 0, cachedInput: 0 };
   const allowedTools = new Set(deps.tools.map((t) => t.name));
+  const maxToolCalls = deps.maxToolCalls ?? Number.POSITIVE_INFINITY;
+  const seenCalls = new Set<string>();
+  let toolCallsUsed = 0;
   let finalText = '';
   let steps = 0;
   let finished = false;
@@ -48,6 +53,12 @@ export async function runAgentLoop(opts: {
   for (let step = 0; step < deps.maxSteps; step++) {
     if (opts.signal?.aborted) throw new Error('aborted');
     if (deps.budget.exhausted) throw new BudgetExhaustedError();
+
+    // once the tool budget is spent the model is offered no tools at all, so
+    // the next answer has to be text
+    const toolsOpen = toolCallsUsed < maxToolCalls;
+    const offeredTools = toolsOpen ? deps.tools : [];
+    const allowedNow = toolsOpen ? allowedTools : new Set<string>();
 
     const release = await deps.semaphore.acquire();
     let resp: ModelResponse;
@@ -57,7 +68,7 @@ export async function runAgentLoop(opts: {
           deps.provider.chat({
             model: deps.model,
             messages,
-            tools: deps.tools,
+            tools: offeredTools,
             promptCacheKey: deps.promptCacheKey,
             signal: opts.signal,
           }),
@@ -106,7 +117,21 @@ export async function runAgentLoop(opts: {
     messages.push({ role: 'assistant', content: resp.content, toolCalls: resp.toolCalls });
 
     for (const tc of resp.toolCalls) {
-      if (!allowedTools.has(tc.name)) {
+      const sig = tc.name + '|' + (tc.arguments ?? '');
+      if (seenCalls.has(sig)) {
+        // the same call twice in one agent: hand back a pointer instead of
+        // paying for the same tool output a second time
+        deps.logger.log('tool_repeat', { agentId: deps.toolContext.agentId, tool: tc.name });
+        messages.push({
+          role: 'tool',
+          toolCallId: tc.id,
+          content: 'ALREADY RETURNED ABOVE — you made this exact call before. Use that result and answer now.',
+        });
+        continue;
+      }
+      seenCalls.add(sig);
+      toolCallsUsed++;
+      if (!allowedNow.has(tc.name)) {
         deps.logger.log('tool_not_available', { agentId: deps.toolContext.agentId, tool: tc.name });
         messages.push({
           role: 'tool',

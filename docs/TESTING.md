@@ -8,7 +8,7 @@ npm test            # node --test
 npm run build       # 编译到 dist/
 ```
 
-本次结果：**类型检查 0 错误 149 项测试通过 0 失败**（Windows 11 + Node 24.19.0）
+本次结果：**类型检查 0 错误 155 项测试通过 0 失败**（Windows 11 + Node 24.19.0）
 
 另用真实 OpenAI 兼容端点（`deepseek-v4.1-flash`）跑过一次完整流程：扫描 → 复核 → 4 次写入申请 → 主模型批准 → 应用 4 个发现全部 `fix-applied` 最终文件同时保留 4 个修复（见下文"真实端点验证"）
 
@@ -46,6 +46,13 @@ node examples/real-audit.ts
 - 该次运行抓到并修掉一个脱敏还原 bug（同一 token 类型多规则入队顺序与文本顺序不一致）和 Rust 类型注解误报（`pub token: String,`） 修复见 commit `3fa3a92`
 - token 用量：input 54,074,425 / output 1,987,158 / cachedInput 49,375,232（约 17 分钟）
 
+### A/B：scan 模式 vs full 模式（Rust-Frp 干净副本 ud_pine5y4k）
+
+- full（默认）：82 个文件 / 17.3 分钟 / 23.7 次模型调用每文件 / 177 条发现
+- scan（uditMode: 'scan'）：126 个文件 / 4.4 分钟 / 1.06 次调用每文件 / 219 条发现（仅 scout 级 未经复核）
+- 结论：scan 约 6 倍文件吞吐 1 次调用每文件 适合先覆盖全仓 再由 full 对命中模块深审
+- 该轮唯一一次失败是端点配额用尽（502 包着上游 429 提示 2027-01-02 22:11 重置）不是工具问题
+
 ## 测试文件与覆盖点
 
 | 文件 | 覆盖内容 |
@@ -74,6 +81,7 @@ node examples/real-audit.ts
 | `tests/mcp-v2.test.ts` | MCP 暴露 `revalidate` / `export_report`；`scope` 参数校验报错；`get_report(format=markdown)`、`export_report`、`revalidate` 全链路 |
 | `tests/user-decision.test.ts` | 大改动门禁：超过 `userDecisionLines` 的提案变成决策（问题 / 改动大小 / 改动内容 / 改动原因）而不是审批 文件不动、finding 记 `needs-user`；`apply` 经正常审批路径写入、`skip` 不动文件、`custom` 带用户原话重跑 fixer 并直接写入小改动、空 note 被拒；`escalateApproval` 把待审批转成决策；阈值内小改动仍走审批队列；MCP `list_decisions` / `decide_fix` / `escalate_fix` 全链路 |
 | `tests/fixes-2027.test.ts` | 实库运行暴露的 5 个修复：同一 finding 重复提案只生成一条决策；fixer 在普通模式下也拿到 `request_patch_file` 并被要求优先用；已覆盖文件不再同时记 skipped；步数上限时再要一次最终答复（`loop_finalize`）；`NetworkError` 进 `Backoff` 重试（`fetch failed` 不再直接丢文件） |
+| `tests/scan-mode.test.ts` | `auditMode: 'scan'` 只跑 scout 一遍（无 reviewer、无 fixer、无审批）；默认仍是 full；scan 的 scout 拿到空工具表且提示词声明无工具；工具预算耗尽后模型调用不再带工具；同一 agent 内重复工具调用被短路（`tool_repeat`） |
 | `tests/large-file.test.ts` | 180k 字符文件按行分段审计：多段请求、`part i/n, lines A-B` 标签、finding 行号换算回绝对行号、日志记 `file_chunked`、不再出现截断提示；超过提示窗口的文件走窗口补丁修复（窗口提示含绝对行号与 `FILE WINDOW`、只提供 `request_patch_file`、补丁拼回整文件且 diff 只覆盖改动行、日志记 `fixer_window`）；`get_findings` 分页；`openVerified` 读取并拒绝越界链接；`fake` provider 关闭 / 限制请求保留；默认预算 1,000,000 | 512KB–4MiB 之间的文件不再被跳过、120k 字符单行被切片且行号仍指向同一行 |
 | `tests/atomic-write.test.ts` | `writeVerifiedSync` 原子替换且不留临时文件；哈希不符 / 文件凭空出现即 `StaleWriteError`；根内符号链接写穿、越界链接拒绝；`removeVerifiedSync` 哈希不符不删；`Applier` 的 apply 与 revert 走原子路径；5000 行文件单行改动仍是一行 diff |
 | `tests/context-redaction.test.ts` | 高熵串被遮盖（24+ 字符 / 4.4 bit / 三类字符）、普通代码与十六进制摘要保持可读；跨文件上下文列出导出符号、依赖及其导出名、导入者调用点；scout 提示带 `CROSS-FILE CONTEXT`；`request_patch_file` 校验行号范围 / 无变化 / 受保护文件 补丁拼回整文件（含插入语义） |

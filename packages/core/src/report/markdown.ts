@@ -53,6 +53,7 @@ export function renderMarkdownReport(report: AuditReport): string {
   out.push(`- projectId: \`${report.projectId}\``);
   out.push(`- root: \`${report.root}\``);
   out.push(`- scope: ${scopeLabel(report)}`);
+  out.push(`- mode: ${report.mode ?? 'full'}`);
   out.push(`- state: ${report.state}`);
   out.push(`- started: ${iso(report.startedAt)}`);
   out.push(`- finished: ${iso(report.finishedAt)}`);

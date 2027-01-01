@@ -260,8 +260,19 @@ export interface DecisionRequest {
 
 // ---------- Config / Report ----------
 
+/**
+ * `full` (default) runs scout → reviewer → fixer. `scan` runs one scout pass
+ * per file with no tools, no reviewer and no fixer: cheap enough to cover a
+ * whole repository, then `full` is run on the modules that matter.
+ */
+export type AuditMode = 'full' | 'scan';
+
 export interface AuditConfig {
   projectRoot: string;
+  /** 'full' (default) or 'scan' (one tool-less scout pass per file, no review, no fixes). */
+  auditMode?: AuditMode;
+  /** Hard cap on tool calls per agent. After it the model is called with no tools so it answers. */
+  maxToolCallsPerAgent?: number;
   providers?: Record<string, ProviderConfig>;
   models?: Partial<Record<Role, ModelRef>>;
   concurrency?: number;
@@ -356,5 +367,7 @@ export interface AuditReport {
   scopeSource: 'all' | 'git' | 'snapshot';
   /** Fix proposals that were handed to the project owner for a decision. */
   decisions: DecisionRequest[];
+  /** Which pipeline produced this report: full (scout+review+fix) or scan (scout only). */
+  mode?: AuditMode;
   error?: string;
 }

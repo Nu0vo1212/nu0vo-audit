@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/version-0.1.0-blue" alt="Version">
   <img src="https://img.shields.io/badge/node-%3E%3D22.18-brightgreen" alt="Node">
   <img src="https://img.shields.io/badge/protocol-MCP%20stdio%20%2B%20HTTP-orange" alt="Protocol">
-  <img src="https://img.shields.io/badge/tests-149%20passing-success" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-155%20passing-success" alt="Tests">
   <img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="License">
 </p>
 
@@ -301,6 +301,8 @@ node dist/mcp/src/index.js           # 起 MCP 服务后由主模型按上文工
 | `models` | — | `scout` / `reviewer` / `fixer` 的模型引用 |
 | `concurrency` | `4` | 并发模型调用上限 |
 | `maxStepsPerAgent` | `20` | 单个子模型循环步数上限 |
+| `maxToolCallsPerAgent` | `12` | 单个子代理的工具调用上限 用完后模型被要求直接作答 |
+| `auditMode` | `'full'` | `full` = scout → reviewer → fixer；`scan` = 每个文件一次无工具 scout 调用 不跑 reviewer 与 fixer |
 | `tokenBudget` | `1000000` | token 预算上限；`0` 表示不限 |
 | `approvalTimeoutMs` | `300000` | 审批超时 超时按拒绝处理 |
 | `maxFixFindings` | `10` | 最多修复多少个发现 |
@@ -353,7 +355,7 @@ nu0vo-audit/
 │   ├── core/src/         # provider、沙盒、审批、调度、风险排序、缓存、agent loop、编排
 │   └── mcp/src/          # MCP 服务：stdio JSON-RPC 与 HTTP/SSE 两种传输
 ├── dist/                 # npm run build 产物（发布包入口）
-└── tests/                # 149 项测试
+└── tests/                # 155 项测试
 ```
 
 ## 测试与质量
@@ -363,7 +365,7 @@ npm run typecheck   # tsc --noEmit
 npm test            # node --test
 ```
 
-本次结果：**类型检查 0 错误 149 项测试通过 0 失败**（Windows 11 + Node 24.19.0） CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令
+本次结果：**类型检查 0 错误 155 项测试通过 0 失败**（Windows 11 + Node 24.19.0） CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令
 
 覆盖：
 
@@ -405,7 +407,7 @@ npm test            # node --test
 - **跨文件上下文**：scout / reviewer 的提示词里附带 import 图摘要（本文件导出符号、它 import 了谁及其导出名、谁 import 了它以及调用点行） 放在同一个 nonce 围栏的 DATA 块里 单个文件最多 6,000 字符
 - **命令输出**：留在内存里的上限是 `maxCommandOutputBytes`（默认 64 KiB 头一半尾一半）超出时中间一行 `… N bytes omitted; full output: <相对路径> …` 并标记 `truncated` 完整字节流始终写入 `<root>/.nu0vo/commands/<requestId>.stdout.log` 与 `.stderr.log` 子模型可以用 `read_file` 读回来 命令结果里也会带上这两个路径
 - **MCP 上限全部可调**：请求体 `NU0VO_MCP_MAX_LINE_BYTES`（默认 4 MiB 超出 413）、在途请求 `NU0VO_MCP_MAX_INFLIGHT`（默认 64 超出 429 + `-32000`）、响应 `NU0VO_MCP_MAX_RESPONSE`（默认 400,000 字符 超出换成提示：用 `get_findings` 的 `limit`/`offset` 分页或 `export_report` 落盘）
-- **单 agent 步数**：`maxStepsPerAgent` 默认 20 `maxFixFindings` 默认 10 `tokenBudget` 默认 1000000（`0` 为不限）——都可调 超限即停止；`userDecisionLines` 默认 40（`0` 关闭大改动门禁）
+- **单 agent 步数**：`maxStepsPerAgent` 默认 20 `maxToolCallsPerAgent` 默认 12 `maxFixFindings` 默认 10 `tokenBudget` 默认 1000000（`0` 为不限）——都可调 超限即停止；`userDecisionLines` 默认 40（`0` 关闭大改动门禁）
 - **写路径已原子化**：`writeVerifiedSync` 从已打开的句柄读内容并核对哈希 新内容写到同目录临时文件并 `fsync` `rename` 前再核对一次 `dev`/`ino`；文件在中途被换 → `StaleWriteError` → 批准作废（`stale`） 读路径用 `openVerified` 做同样的句柄校验 `revert` 走同一套路径 `fake` provider 默认保留请求供测试断言 可用 `fakeOptions: { keepRequests: false }` 或 `maxRetained` 限制
 
 ## License

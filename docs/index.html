@@ -101,7 +101,7 @@
   </div>
 
   <div class="stats">
-    <div class="stat reveal" data-count="149"><div class="stat-value">149</div><div class="stat-label">自动化测试</div></div>
+    <div class="stat reveal" data-count="155"><div class="stat-value">155</div><div class="stat-label">自动化测试</div></div>
     <div class="stat reveal" data-count="15"><div class="stat-value">15</div><div class="stat-label">MCP 工具</div></div>
     <div class="stat reveal" data-count="4"><div class="stat-value">4</div><div class="stat-label">子模型工具</div></div>
     <div class="stat reveal" data-count="0"><div class="stat-value">0</div><div class="stat-label">运行时依赖</div></div>
@@ -208,6 +208,8 @@ node examples/real-audit.ts          # 演示项目里的漏洞是故意写的 �
 → 逐条读 payload 原文（完整 diff 或完整命令原文）→ approve({ requestId, contentHash }) 或 reject({ requestId, reason })
 → 重复直到 state === 'completed'
 → get_findings({ auditId }) 查看发现与未覆盖清单</code></pre>
+
+  <p>大仓库建议先 <code>auditMode: 'scan'</code> 批量扫描（每文件一次无工具 scout 调用 不跑 reviewer 与 fixer） 再用 <code>auditMode: 'full'</code> 按模块深审</p>
 
   <p>完整的使用说明与 10 条审批准则见仓库里的<code>SKILL.md</code>（该文件只写给主模型看）</p>
 
@@ -458,6 +460,8 @@ pending ──reject──► rejected                              approved
         <tr><td><code>models</code></td><td>—</td><td><code>scout</code> /<code>reviewer</code> /<code>fixer</code> 的模型引用</td></tr>
         <tr><td><code>concurrency</code></td><td><code>4</code></td><td>并发模型调用上限</td></tr>
         <tr><td><code>maxStepsPerAgent</code></td><td><code>20</code></td><td>单个子模型循环步数上限</td></tr>
+      <tr><td><code>maxToolCallsPerAgent</code></td><td><code>12</code></td><td>单个子代理工具调用上限 用完后模型被要求直接作答</td></tr>
+      <tr><td><code>auditMode</code></td><td><code>'full'</code></td><td><code>full</code> = scout → reviewer → fixer；<code>scan</code> = 每文件一次无工具 scout 调用 不跑 reviewer 与 fixer</td></tr>
         <tr><td><code>tokenBudget</code></td><td><code>1000000</code></td><td>token 预算上限；<code>0</code> 表示不限</td></tr>
         <tr><td><code>approvalTimeoutMs</code></td><td><code>300000</code></td><td>审批超时 超时按拒绝处理</td></tr>
         <tr><td><code>maxFixFindings</code></td><td><code>10</code></td><td>最多修复多少个发现</td></tr>
@@ -626,7 +630,7 @@ audit.exportJson()       // → { path: "&lt;root&gt;/.nu0vo/reports/&lt;auditId
   <pre><code class="language-powershell">npm run typecheck   # tsc --noEmit
 npm test            # node --test</code></pre>
 
-  <p>本次结果：<strong>类型检查 0 错误 149 项测试通过 0 失败</strong>（Windows 11 + Node 24.19.0） CI（<code>.github/workflows/ci.yml</code>）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令</p>
+  <p>本次结果：<strong>类型检查 0 错误 155 项测试通过 0 失败</strong>（Windows 11 + Node 24.19.0） CI（<code>.github/workflows/ci.yml</code>）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令</p>
 
   <h2>覆盖</h2>
   <ul>
