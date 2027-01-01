@@ -26,6 +26,27 @@ test('redact keeps the line count and restore puts the secrets back', () => {
   assert.equal(back.text, raw);
 });
 
+test('restore follows text order even when several rules mask the same kind', () => {
+  // The quoted assignment rule runs before the unquoted one, so the first
+  // placeholder in the text comes from the second rule. The queue must still
+  // line up with the text, or a later secret is written back in an earlier slot.
+  const raw = [
+    '    pub token: String,',
+    '    pub secret: &str,',
+    '            token: "CLIENT-SECRET-TOKEN-XYZ".into(),',
+    '        let token = "t0ken-abcdefgh";',
+    '',
+  ].join('\n');
+  const red = redact(raw);
+  const back = red.restore(red.text);
+  assert.equal(back.unresolved, 0);
+  assert.equal(back.text, raw);
+  // Type annotations are code, not secrets: they must reach the model intact.
+  assert.match(red.text, /pub token: String,/);
+  assert.match(red.text, /pub secret: &str,/);
+  assert.ok(!red.text.includes('CLIENT-SECRET-TOKEN-XYZ'));
+});
+
 test('write-back restores masked secrets and refuses unknown placeholders', async () => {
   const root = makeTempProject({ 'a.ts': `const clientSecretValue = "${SECRET}";\nexport const x = 1;\n` });
   try {

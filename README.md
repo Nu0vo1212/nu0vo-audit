@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/version-0.1.0-blue" alt="Version">
   <img src="https://img.shields.io/badge/node-%3E%3D22.18-brightgreen" alt="Node">
   <img src="https://img.shields.io/badge/protocol-MCP%20stdio%20%2B%20HTTP-orange" alt="Protocol">
-  <img src="https://img.shields.io/badge/tests-141%20passing-success" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-142%20passing-success" alt="Tests">
   <img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="License">
 </p>
 
@@ -351,7 +351,7 @@ nu0vo-audit/
 │   ├── core/src/         # provider、沙盒、审批、调度、风险排序、缓存、agent loop、编排
 │   └── mcp/src/          # MCP 服务：stdio JSON-RPC 与 HTTP/SSE 两种传输
 ├── dist/                 # npm run build 产物（发布包入口）
-└── tests/                # 141 项测试
+└── tests/                # 142 项测试
 ```
 
 ## 测试与质量

@@ -148,7 +148,7 @@ interface SecretRule {
   to: string | ((match: string, groups: string[]) => string);
 }
 
-const TYPE_WORDS = /^(?:string|number|boolean|any|unknown|object|never|void|null|undefined|true|false|await|new|const|let|var|bigint|symbol|Record|Promise|Array)$/;
+const TYPE_WORDS = /^(?:string|number|boolean|any|unknown|object|never|void|null|undefined|true|false|await|new|const|let|var|bigint|symbol|Record|Promise|Array|str|String|bool|char|usize|isize|u8|u16|u32|u64|u128|i8|i16|i32|i64|i128|f32|f64|Vec|Option|Result|Box|Arc|Rc|PathBuf|Path|OsString|Duration|HashMap|HashSet|BTreeMap|BTreeSet|SocketAddr|Cow|Self|self)$/;
 
 /**
  * An unquoted `key: value` / `key=value` is only a secret when the value looks
@@ -158,7 +158,10 @@ const TYPE_WORDS = /^(?:string|number|boolean|any|unknown|object|never|void|null
 function looksLikeLiteralSecret(value: string, next: string): boolean {
   const v = value.replace(/[;,)\]]+$/, '');
   if (v.length < 4) return false;
+  if (v.startsWith('&')) return false;
   if (TYPE_WORDS.test(v)) return false;
+  // PascalCase words (`Token`, `Secret`) are type names, not literals.
+  if (/^[A-Z][A-Za-z]{3,}$/.test(v)) return false;
   if (/[.(\[{<>$]/.test(v)) return false;
   if (next === '(' || next === '[') return false;
   return true;
@@ -187,13 +190,13 @@ const SECRET_RULES: SecretRule[] = [
   { kind: 'bearer-token', re: /Bearer\s+[A-Za-z0-9._~+/=-]{16,}/gi, to: 'Bearer [REDACTED:bearer-token]' },
   {
     kind: 'assignment',
-    re: /((?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key)\s*[:=]\s*['"])(?!\[REDACTED)[^'"]{4,}(['"])/gi,
+    re: /((?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key)\s*[:=]\s*['"])(?!\u0001|\[REDACTED)[^'"]{4,}(['"])/gi,
     to: (_m, g) => `${g[0]}[REDACTED:secret]${g[1]}`,
   },
   {
     // Unquoted assignments: .env (`DB_PASSWORD=hunter2`) and YAML (`password: sup3rs3cret`).
     kind: 'assignment',
-    re: /((?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key)\s*[:=]\s*)(?!\[REDACTED)([^\s'"]{4,})(.?)/gi,
+    re: /((?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key)\s*[:=]\s*)(?!\u0001|\[REDACTED)([^\s'"]{4,})(.?)/gi,
     to: (m, g) => {
       const prefix = g[0];
       const rawValue = g[1];
@@ -270,6 +273,14 @@ export function redact(text: string): RedactedText {
   const hits: RedactionHit[] = [];
   type RestoreItem = { original: string; swallow: number };
   const originals = new Map<string, RestoreItem[]>();
+  /**
+   * Originals are collected against a private placeholder first and only queued
+   * once the whole text is masked: rules run one after another, so recording at
+   * match time would order the queue by rule instead of by position, and
+   * restore() would hand back a later secret for an earlier placeholder.
+   */
+  const pending: { token: string; item: RestoreItem }[] = [];
+  const MARK = '\u0001';
   const remember = (token: string, item: RestoreItem) => {
     const arr = originals.get(token) ?? [];
     arr.push(item);
@@ -285,21 +296,32 @@ export function redact(text: string): RedactedText {
       if (replaced === match) return match;
       count++;
       const token = replaced.match(TOKEN_RE)?.[0];
-      if (token) {
-        if (rule.kind === 'private-key') {
-          // the block keeps its line count with bare newlines: put the whole block back
-          remember(token, { original: match, swallow: (match.match(/\n/g) ?? []).length });
-        } else {
-          const at = replaced.indexOf(token);
-          const suffix = replaced.length - at - token.length;
-          const secret = match.slice(at, match.length - suffix);
-          remember(token, { original: secret.length > 0 ? secret : match, swallow: 0 });
-        }
+      if (!token) return replaced;
+      let item: RestoreItem;
+      if (rule.kind === 'private-key') {
+        // the block keeps its line count with bare newlines: put the whole block back
+        item = { original: match, swallow: (match.match(/\n/g) ?? []).length };
+      } else {
+        const at = replaced.indexOf(token);
+        const suffix = replaced.length - at - token.length;
+        const secret = match.slice(at, match.length - suffix);
+        item = { original: secret.length > 0 ? secret : match, swallow: 0 };
       }
-      return replaced;
+      const id = pending.length;
+      pending.push({ token, item });
+      return replaced.replace(token, `${MARK}${id}${MARK}`);
     });
     if (count > 0) hits.push({ kind: rule.kind, count });
-  }  const entropyOriginals: string[] = [];
+  }
+  // Placeholders become the canonical tokens again, and their originals are
+  // queued in the order they appear in the text.
+  out = out.replace(/\u0001(\d+)\u0001/g, (whole, d: string) => {
+    const p = pending[Number(d)];
+    if (!p) return whole;
+    remember(p.token, p.item);
+    return p.token;
+  });
+  const entropyOriginals: string[] = [];
   const entropy = redactHighEntropy(out, entropyOriginals);
   if (entropyOriginals.length > 0) {
     for (const o of entropyOriginals) remember('[REDACTED:high-entropy]', { original: o, swallow: 0 });
