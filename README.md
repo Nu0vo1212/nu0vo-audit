@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/version-0.1.0-blue" alt="Version">
   <img src="https://img.shields.io/badge/node-%3E%3D22.18-brightgreen" alt="Node">
   <img src="https://img.shields.io/badge/protocol-MCP%20stdio%20%2B%20HTTP-orange" alt="Protocol">
-  <img src="https://img.shields.io/badge/tests-140%20passing-success" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-141%20passing-success" alt="Tests">
   <img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="License">
 </p>
 
@@ -104,13 +104,43 @@ pending ──reject──► rejected                              approved
 
 ### 大改动交给用户决定
 
-子模型找问题、提修复 主模型审批 改动过大时审批权上移给项目所有者：
+分工是固定的：**子模型找问题、提修复 → 主模型判断问题大小与改动大小 → 改动大时把决定权交给用户**。改动大小由 core 用 diff 实测 不靠模型自报。
 
-1. 修复提案超过 `userDecisionLines`（默认 40 个改动行）时不进审批队列 记为一条决策 `dec_…` finding 状态变成 `needs-user` 审计照常结束
-2. 主模型调用 `list_decisions` 每条决策带四样东西：**问题**（标题、级别、类别、行号、证据、解释）、**改动大小**（增 / 删行数、新内容字节数）、**改动内容**（完整 diff）、**改动原因**（fixer 给的理由）
-3. 主模型把决策原样呈现给用户 用户三选一：**修改**（`decide_fix` 的 `apply` 写入并走同样的过期校验）、**不改**（`skip`）、**其他**（`custom` + 用户原话 fixer 带着这句话重跑；改小了直接写入 仍然过大就再生成一条决策）
-4. 阈值以内的改动仍走主模型审批（`list_pending` → `approve` / `reject`） 主模型也可以主动把某个待审批的写入升级给用户：`escalate_fix({ requestId })`
-5. JSON / Markdown 报告都有 `decisions` 段 `get_status` 的 `progress.pendingDecisions` 给出待决策数量
+**什么时候交给你**
+
+| 触发 | 说明 | `gate.trigger` |
+|---|---|---|
+| 改动超过阈值 | 修复提案的改动行数超过 `userDecisionLines`（默认 40 行 `0` 关闭） 不进审批队列 记为决策 `dec_…` finding 状态 `needs-user` 审计照常结束 | `size` |
+| 主模型升级 | 阈值以内的待审批写入 主模型觉得太大或太冒险 用 `escalate_fix({ requestId, note? })` 升级成决策 | `escalated` |
+| 用户意见后仍然过大 | 用户选了 `custom` 并给了意见 fixer 重做后改动仍超阈值 生成新决策回到用户手里 | `revised` |
+
+**每条决策里有什么**（`list_decisions({ auditId, status: 'pending' })`）
+
+- **问题**：`problem.title` / `problem.severity` / `problem.category` / `problem.line` / `problem.evidence` / `problem.explanation`
+- **改动大小**：`changeSize.lines`（`+added / -removed`）、`changeSize.files`、`changeSize.bytes` 以及触发它的阈值 `gate.limitLines`
+- **改动内容**：`changeContent`（完整 unified diff 不是节选）
+- **改动原因**：`reason`（fixer 为什么这样改）
+- **可选回答**：`options: ['apply','skip','custom']`
+
+**主模型怎么问用户**（照这个格式原样呈现 不要替用户决定）
+
+```
+问题：<severity> <title>（<file>:<line> <category>）
+说明：<explanation>
+改动大小：<lines> 行（+<added> / -<removed>） 超过 <limitLines> 行阈值
+改动内容：
+<changeContent>
+改动原因：<reason>
+请选择：1 修改  2 不改  3 其他（写下你的意见）
+```
+
+**用户回答后**（`decide_fix({ decisionId, choice, note })`）
+
+- **修改** → `choice: 'apply'` 写入文件 走同样的过期校验与原子写 留下审批记录 可用 `revert` 撤销 决策状态 `applied`
+- **不改** → `choice: 'skip'`（可附 `note`） 文件不动 finding 记 `fix-rejected` 决策状态 `skipped`
+- **其他** → `choice: 'custom'` + `note: '<用户原话>'` fixer 带着这句话重跑：改小了直接写入 仍然过大就再生成一条 `revised` 决策回到第 1 步
+
+阈值以内的改动仍走主模型审批（`list_pending` → `approve` / `reject`） JSON / Markdown 报告都有 `decisions` 段 `get_status` 的 `progress.pendingDecisions` 给出待决策数量 审计被取消后不再接受新的决策回答
 ### 安全
 
 - 被审代码一律当数据：提示词里明确声明 模型输出仅按 JSON 解析 不执行
@@ -238,7 +268,7 @@ $env:NU0VO_MODEL = 'deepseek-v4.1-flash'   # 可选
 node dist/mcp/src/index.js           # 起 MCP 服务后由主模型按上文工作流驱动
 ```
 
-仓库里的 `examples/real-audit.ts` 与 `examples/demo-project` 不在 npm 发布包内 克隆仓库后可用 `node examples/real-audit.ts` 在演示项目的临时副本上跑完整流程（扫描 → 复核 → 申请 → 演示脚本自动批准 → 应用） 演示脚本替主模型自动批准只是为了观察流程 真实使用请遵循 [SKILL.md](SKILL.md) 的审批准则
+`examples/real-audit.ts` 与 `examples/demo-project` 随包发布（演示项目里的漏洞是故意写的 只用于本地演示） 在包目录里 `node examples/real-audit.ts` 就会在演示项目的临时副本上跑完整流程（扫描 → 复核 → 申请 → 演示脚本自动批准 → 应用） 演示脚本替主模型自动批准只是为了观察流程 真实使用请遵循 [SKILL.md](SKILL.md) 的审批准则
 
 ## MCP 工具
 
@@ -321,7 +351,7 @@ nu0vo-audit/
 │   ├── core/src/         # provider、沙盒、审批、调度、风险排序、缓存、agent loop、编排
 │   └── mcp/src/          # MCP 服务：stdio JSON-RPC 与 HTTP/SSE 两种传输
 ├── dist/                 # npm run build 产物（发布包入口）
-└── tests/                # 140 项测试
+└── tests/                # 141 项测试
 ```
 
 ## 测试与质量
@@ -331,7 +361,7 @@ npm run typecheck   # tsc --noEmit
 npm test            # node --test
 ```
 
-本次结果：**类型检查 0 错误 140 项测试通过 0 失败**（Windows 11 + Node 24.19.0） CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令
+本次结果：**类型检查 0 错误 141 项测试通过 0 失败**（Windows 11 + Node 24.19.0） CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令
 
 覆盖：
 

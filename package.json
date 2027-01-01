@@ -39,6 +39,7 @@
   },
   "files": [
     "dist",
+    "examples",
     "packages",
     "SKILL.md",
     "README.md",

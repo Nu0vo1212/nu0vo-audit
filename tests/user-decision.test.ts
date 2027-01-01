@@ -77,6 +77,11 @@ test('a fix above the size gate becomes a user decision, not an approval', async
     assert.match(dec.changeContent, /^\+\+\+ a\.ts/m);
     assert.match(dec.changeContent, /^\+.*guard 0/m);
     assert.match(dec.reason, /strict number parsing/);
+    // the owner gets told why this is theirs to decide, and what they may answer
+    assert.equal(dec.gate?.trigger, 'size');
+    assert.equal(dec.gate?.limitLines, 40);
+    assert.equal(dec.gate?.lines, dec.changeSize.lines);
+    assert.deepEqual(dec.options, ['apply', 'skip', 'custom']);
 
     // nothing went to the approval queue, and the file is untouched
     assert.equal(run.listPending().length, 0);

@@ -238,6 +238,16 @@ export interface DecisionRequest {
   changeContent: string;
   /** Why the fixer proposes this change. */
   reason: string;
+  /** Why this change goes to the project owner rather than the main agent. */
+  gate?: {
+    trigger: 'size' | 'revised' | 'escalated';
+    /** Line threshold in force (userDecisionLines). */
+    limitLines: number;
+    /** Changed lines in this proposal. */
+    lines: number;
+  };
+  /** What the owner may answer: apply / skip / custom (with a note). */
+  options?: DecisionChoice[];
   status: 'pending' | 'applied' | 'skipped' | 'custom' | 'reverted';
   createdAt: number;
   decidedAt?: number;

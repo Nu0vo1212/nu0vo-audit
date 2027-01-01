@@ -76,15 +76,28 @@ start_audit({ root: "<项目路径>", models: { scout, reviewer, fixer }, tokenB
 
 ## 4.2 大改动：交给用户决定
 
-改动超过 `userDecisionLines`（默认 40 个改动行）的修复提案不会进审批队列 而是变成一条决策（`dec_…`） finding 状态为 `needs-user` 审计照常结束 **每条待决策都必须交给用户 不要自己拍板 **
+改动超过 `userDecisionLines`（默认 40 个改动行）的修复提案不会进审批队列 而是变成一条决策（`dec_…`） finding 状态为 `needs-user` 审计照常结束 **每条待决策都必须交给用户 不要自己拍板**
+
+触发方式三种：改动超过 `userDecisionLines`（`gate.trigger: 'size'`）、你用 `escalate_fix` 升级（`'escalated'`）、用户给了意见后 fixer 重做仍然过大（`'revised'`） 决策里的 `gate` 写明阈值与本次改动行数 `options` 列出可选项
 
 1. `list_decisions({ auditId, status: 'pending' })` 拉取决策
-2. 每条按下面四项原样呈现给用户：
+2. 每条按下面四项原样呈现给用户 不要替用户决定 也不要节选 diff：
    - **问题**：`problem.title`、`problem.severity`、`problem.category`、`problem.line`、`problem.evidence`、`problem.explanation`
-   - **改动大小**：`changeSize.lines`（`+added / -removed`）、`changeSize.bytes`
+   - **改动大小**：`changeSize.lines`（`+added / -removed`）、`changeSize.files`、`changeSize.bytes` 以及阈值 `gate.limitLines`
    - **改动内容**：`changeContent`（完整 unified diff 不要节选）
    - **改动原因**：`reason`
-3. 给用户三个选项：**修改** / **不改** / **其他（用户自己写意见）**
+3. 给用户三个选项：**修改** / **不改** / **其他（用户自己写意见）** 可以照这个模板问：
+
+   ```
+   问题：<severity> <title>（<file>:<line> <category>）
+   说明：<explanation>
+   改动大小：<lines> 行（+<added> / -<removed>） 超过 <limitLines> 行阈值
+   改动内容：
+   <changeContent>
+   改动原因：<reason>
+   请选择：1 修改  2 不改  3 其他（写下你的意见）
+   ```
+
 4. 按用户回答调用 `decide_fix`：
    - 修改 → `{ decisionId, choice: 'apply' }`：写入文件 走同样的过期校验 留下审批记录 可用 `revert` 撤销
    - 不改 → `{ decisionId, choice: 'skip', note? }`：代码不动 finding 记 `fix-rejected`

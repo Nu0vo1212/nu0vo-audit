@@ -170,6 +170,11 @@ export class ApprovalQueue {  auditId: string;
     return [...this.requests.values()];
   }
 
+  /** Requests whose apply is running right now (a write or a command in flight). */
+  applying(): string[] {
+    return [...this.deciding];
+  }
+
   async approve(id: string, contentHash: string, by?: string, note?: string): Promise<ApproveResult> {
     const req = this.requests.get(id);
     if (!req) return { ok: false, error: 'unknown_request' };

@@ -184,6 +184,8 @@ export class AuditRun {
   private include: string[];
   private exclude: string[];
   private maxFileBytes: number;
+  /** A cancel arrived while an approved write was still being applied. */
+  private cancelDeferred = false;
   /** Last dependency graph built by run(); revalidate uses it for neighbour context. */
   private lastGraph?: DepGraph;
   private maxFixFindings: number;
@@ -371,7 +373,10 @@ export class AuditRun {
       )
       .slice(0, this.maxFixFindings);
     await Promise.all(fixTargets.map((f) => this.withFileLock(f.file, () => this.fixFinding(f))));
-    if (this.cancelled) return this.buildReport();
+    if (this.cancelled) {
+      this.settleCancel();
+      return this.buildReport();
+    }
 
     this.state = 'completed';
     this.finishedAt = Date.now();
@@ -1050,7 +1055,9 @@ export class AuditRun {
   }
 
   async approve(requestId: string, contentHash: string, by?: string, note?: string): Promise<ApproveResult> {
-    return this.queue.approve(requestId, contentHash, by, note);
+    const res = await this.queue.approve(requestId, contentHash, by, note);
+    this.settleCancel();
+    return res;
   }
 
   reject(requestId: string, reason?: string, by?: string): RejectResult {
@@ -1101,7 +1108,12 @@ export class AuditRun {
     };
   }
 
-  private recordDecision(finding: Finding, p: WriteProposal, size: DecisionRequest['changeSize']): DecisionRequest {
+  private recordDecision(
+    finding: Finding,
+    p: WriteProposal,
+    size: DecisionRequest['changeSize'],
+    trigger: 'size' | 'revised' | 'escalated' = 'size',
+  ): DecisionRequest {
     const dec: DecisionRequest = {
       id: `dec_${crypto.randomBytes(6).toString('hex')}`,
       auditId: this.id,
@@ -1118,6 +1130,8 @@ export class AuditRun {
       changeSize: size,
       changeContent: p.diff,
       reason: p.reason ?? finding.explanation,
+      gate: { trigger, limitLines: this.userDecisionLines, lines: size.lines },
+      options: ['apply', 'skip', 'custom'],
       status: 'pending',
       createdAt: Date.now(),
     };
@@ -1142,6 +1156,7 @@ export class AuditRun {
     choice: DecisionChoice,
     note?: string,
   ): Promise<{ ok: boolean; status?: DecisionRequest['status']; error?: string; approvalId?: string; decisionId?: string }> {
+    if (this.cancelled) return { ok: false, error: 'cancelled' };
     const dec = this.decisions.find((d) => d.id === decisionId);
     if (!dec) return { ok: false, error: 'unknown_decision' };
     if (dec.status !== 'pending') return { ok: false, error: 'not_pending', status: dec.status };
@@ -1260,7 +1275,7 @@ export class AuditRun {
   private async routeUserNoteProposal(finding: Finding, p: WriteProposal, note: string): Promise<ProposalGateResult> {
     const size = diffSize(p.diff, p.newContent);
     if (this.userDecisionLines > 0 && size.lines > this.userDecisionLines) {
-      const dec = this.recordDecision(finding, p, size);
+      const dec = this.recordDecision(finding, p, size, 'revised');
       this.logger.log('user_decision_requested', {
         decisionId: dec.id,
         findingId: finding.id,
@@ -1318,7 +1333,7 @@ export class AuditRun {
       baseFileHash: req.payload.baseFileHash,
       reason: req.reason,
     };
-    const dec = this.recordDecision(finding, p, diffSize(p.diff, p.newContent));
+    const dec = this.recordDecision(finding, p, diffSize(p.diff, p.newContent), 'escalated');
     this.queue.reject(requestId, note ?? 'escalated to the project owner for a decision', 'main-agent');
     this.logger.log('user_decision_requested', {
       decisionId: dec.id,
@@ -1586,11 +1601,33 @@ export class AuditRun {
     for (const req of this.queue.listPending(this.id)) {
       this.queue.reject(req.id, 'audit cancelled', 'system');
     }
+    const applying = this.queue.applying();
+    if (applying.length > 0) {
+      // an approved write or command is already being carried out: the run
+      // turns cancelled once it lands, so the state never claims a stop that
+      // has not happened yet and nothing new can start in the meantime
+      this.cancelDeferred = true;
+      this.logger.log('audit_cancel_deferred', { auditId: this.id, applying });
+      return;
+    }
+    this.finishCancel();
+  }
+
+  private finishCancel(): void {
+    if (this.state === 'cancelled') return;
     this.state = 'cancelled';
     this.finishedAt = Date.now();
     this.logger.log('audit_cancelled', { auditId: this.id });
     this.persistRun();
     this.emitState();
+  }
+
+  /** Complete a deferred cancel once the in-flight apply has settled. */
+  private settleCancel(): void {
+    if (!this.cancelDeferred) return;
+    if (this.queue.applying().length > 0) return;
+    this.cancelDeferred = false;
+    this.finishCancel();
   }
 
   getFindings(filter?: {

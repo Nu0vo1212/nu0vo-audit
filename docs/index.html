@@ -101,7 +101,7 @@
   </div>
 
   <div class="stats">
-    <div class="stat reveal" data-count="140"><div class="stat-value">140</div><div class="stat-label">自动化测试</div></div>
+    <div class="stat reveal" data-count="141"><div class="stat-value">141</div><div class="stat-label">自动化测试</div></div>
     <div class="stat reveal" data-count="15"><div class="stat-value">15</div><div class="stat-label">MCP 工具</div></div>
     <div class="stat reveal" data-count="4"><div class="stat-value">4</div><div class="stat-label">子模型工具</div></div>
     <div class="stat reveal" data-count="0"><div class="stat-value">0</div><div class="stat-label">运行时依赖</div></div>
@@ -184,7 +184,7 @@ npm install -g .\nu0vo-audit-0.1.0.tgz</code></pre>
   <pre><code class="language-powershell">$env:NU0VO_BASE  = '&lt;openai-compatible-base-url&gt;'
 $env:NU0VO_KEY   = '&lt;key&gt;'
 $env:NU0VO_MODEL = 'deepseek-v4.1-flash'   # 可选
-node examples/real-audit.ts          # 仅克隆仓库后可用 不在 npm 发布包内</code></pre>
+node examples/real-audit.ts          # 演示项目里的漏洞是故意写的 只用于本地演示</code></pre>
 </section>
 
 <!-- ============ Quick start ============ -->
@@ -341,25 +341,48 @@ pending ──reject──► rejected                              approved
                                                               applied ── revert ──► reverted</code></pre>
 
   <h2>大改动交给用户决定</h2>
-  <p>子模型找问题、提修复 主模型审批 改动超过<code>userDecisionLines</code>（默认 40 个改动行）时审批权上移给项目所有者</p>
-  <ol>
-    <li>提案不进审批队列 记为一条决策<code>dec_…</code> finding 状态变成<code>needs-user</code> 审计照常结束</li>
-    <li>主模型调用<code>list_decisions</code> 每条决策带四样东西：
-      <ul>
-        <li><strong>问题</strong>：<code>problem</code>（标题、级别、类别、行号、证据、解释）</li>
-        <li><strong>改动大小</strong>：<code>changeSize</code>（增 / 删行数、新内容字节数）</li>
-        <li><strong>改动内容</strong>：<code>changeContent</code>（完整 unified diff）</li>
-        <li><strong>改动原因</strong>：<code>reason</code>（fixer 给的理由）</li>
-      </ul>
-    </li>
-    <li>主模型原样呈现给用户 用户三选一：<strong>修改</strong>（<code>decide_fix</code> 的<code>apply</code> 写入并走同样的过期校验、留审批记录、可<code>revert</code>）／<strong>不改</strong>（<code>skip</code>）／<strong>其他</strong>（<code>custom</code> + 用户原话 fixer 带着这句话重跑；改小了直接写入 仍然过大就再生成一条决策）</li>
-    <li>阈值以内的改动仍走主模型审批；主模型也可以主动把某个待审批的写入升级：<code>escalate_fix({ requestId })</code></li>
-  </ol>
+  <p>分工固定：<strong>子模型找问题、提修复 → 主模型判断问题大小与改动大小 → 改动大时把决定权交给项目所有者</strong>。改动大小由 core 用 diff 实测 不靠模型自报</p>
+
+  <h3>什么时候交给用户</h3>
+  <table>
+    <thead><tr><th>触发</th><th>说明</th><th><code>gate.trigger</code></th></tr></thead>
+    <tbody>
+      <tr><td>改动超过阈值</td><td>提案的改动行数超过<code>userDecisionLines</code>（默认 40 行 <code>0</code> 关闭）不进审批队列 记为决策<code>dec_…</code> finding 状态<code>needs-user</code> 审计照常结束</td><td><code>size</code></td></tr>
+      <tr><td>主模型升级</td><td>阈值以内的待审批写入 主模型觉得太大或太冒险 用<code>escalate_fix({ requestId, note? })</code>升级成决策</td><td><code>escalated</code></td></tr>
+      <tr><td>用户意见后仍过大</td><td>用户选<code>custom</code>并给了意见 fixer 重做后改动仍超阈值 生成新决策回到用户手里</td><td><code>revised</code></td></tr>
+    </tbody>
+  </table>
+
+  <h3>每条决策里有什么</h3>
+  <p>主模型调用<code>list_decisions({ auditId, status: 'pending' })</code> 每条决策带四样东西加可选项：</p>
+  <ul>
+    <li><strong>问题</strong>：<code>problem.title</code> / <code>problem.severity</code> / <code>problem.category</code> / <code>problem.line</code> / <code>problem.evidence</code> / <code>problem.explanation</code></li>
+    <li><strong>改动大小</strong>：<code>changeSize.lines</code>（<code>+added / -removed</code>）、<code>changeSize.files</code>、<code>changeSize.bytes</code> 以及触发它的阈值<code>gate.limitLines</code></li>
+    <li><strong>改动内容</strong>：<code>changeContent</code>（完整 unified diff 不是节选）</li>
+    <li><strong>改动原因</strong>：<code>reason</code>（fixer 为什么这样改）</li>
+    <li><strong>可选回答</strong>：<code>options: ['apply','skip','custom']</code></li>
+  </ul>
+
+  <h3>主模型怎么问用户</h3>
+  <pre><code>问题：&lt;severity&gt; &lt;title&gt;（&lt;file&gt;:&lt;line&gt; &lt;category&gt;）
+说明：&lt;explanation&gt;
+改动大小：&lt;lines&gt; 行（+&lt;added&gt; / -&lt;removed&gt;） 超过 &lt;limitLines&gt; 行阈值
+改动内容：
+&lt;changeContent&gt;
+改动原因：&lt;reason&gt;
+请选择：1 修改  2 不改  3 其他（写下你的意见）</code></pre>
+
+  <h3>用户回答后</h3>
   <pre><code>list_decisions({ auditId, status: 'pending' })
 → 逐条呈现：问题 / 改动大小 / 改动内容 / 改动原因
 → 用户：修改 | 不改 | 其他（自己写意见）
 → decide_fix({ decisionId, choice: 'apply' | 'skip' | 'custom', note })</code></pre>
-  <p>JSON 与 Markdown 报告都带<code>decisions</code> 段；<code>get_status</code> 的<code>progress.pendingDecisions</code> 给出待决策数量</p>
+  <ul>
+    <li><strong>修改</strong>（<code>apply</code>）：写入文件 走同样的过期校验与原子写 留下审批记录 可用<code>revert</code>撤销 决策状态<code>applied</code></li>
+    <li><strong>不改</strong>（<code>skip</code> 可附 <code>note</code>）：文件不动 finding 记<code>fix-rejected</code> 决策状态<code>skipped</code></li>
+    <li><strong>其他</strong>（<code>custom</code> + <code>note: '&lt;用户原话&gt;'</code>）：fixer 带着这句话重跑 改小了直接写入 仍然过大就再生成一条<code>revised</code>决策回到上一步</li>
+  </ul>
+  <p>阈值以内的改动仍走主模型审批（<code>list_pending</code> → <code>approve</code> / <code>reject</code>） JSON 与 Markdown 报告都带<code>decisions</code>段 <code>get_status</code>的<code>progress.pendingDecisions</code>给出待决策数量 审计取消后不再接受新的决策回答</p>
 
   <h2>审批准则（摘自 SKILL.md）</h2>
   <ol>
@@ -603,7 +626,7 @@ audit.exportJson()       // → { path: "&lt;root&gt;/.nu0vo/reports/&lt;auditId
   <pre><code class="language-powershell">npm run typecheck   # tsc --noEmit
 npm test            # node --test</code></pre>
 
-  <p>本次结果：<strong>类型检查 0 错误 140 项测试通过 0 失败</strong>（Windows 11 + Node 24.19.0） CI（<code>.github/workflows/ci.yml</code>）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令</p>
+  <p>本次结果：<strong>类型检查 0 错误 141 项测试通过 0 失败</strong>（Windows 11 + Node 24.19.0） CI（<code>.github/workflows/ci.yml</code>）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令</p>
 
   <h2>覆盖</h2>
   <ul>
