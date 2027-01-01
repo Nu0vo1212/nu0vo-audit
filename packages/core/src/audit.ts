@@ -5,6 +5,7 @@ import type {
   ApprovalRequest,
   AuditConfig,
   AuditReport,
+  AuditScope,
   AuditState,
   AuditStatus,
   Finding,
@@ -32,6 +33,10 @@ import { PROMPT_VERSION } from './agents/prompts.ts';
 import { canonicalJson, fileHash, sha256 } from './approval/hash.ts';
 import { globMatch, isDenied, redact } from './sandbox/redact.ts';
 import { toPosix } from './sandbox/path.ts';
+import { assignFindingIds, mergeFindingState } from './findings/id.ts';
+import { loadProjectId, StateStore, type RecordStage } from './state/records.ts';
+import { changedFiles } from './scope/diff.ts';
+import { renderMarkdownReport } from './report/markdown.ts';
 
 export interface AuditHooks {
   onState?: (state: AuditState) => void;
@@ -96,6 +101,17 @@ export class AuditRun {
   private abort = new AbortController();
   private cancelled = false;
 
+  /** Stable id of this project, used to derive deterministic finding ids. */
+  projectId: string;
+  /** Files selected for this audit. */
+  scope: AuditScope;
+  /** How many files were reused from earlier per-file records. */
+  resumed = 0;
+  private stateStore: StateStore;
+  private repoContext?: string;
+  private resumedReviewed = new Set<string>();
+  private resumedScouted = new Set<string>();
+
   /** Serialize fixers per file so they never build on stale content. */
   private withFileLock<T>(file: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.fileLocks.get(file) ?? Promise.resolve();
@@ -111,11 +127,16 @@ export class AuditRun {
     this.startedAt = Date.now();
     this.hooks = hooks;
 
+    this.stateStore = new StateStore(this.root, { stateDir: config.stateDir, reportDir: config.reportDir });
+    this.projectId = config.projectId ?? loadProjectId(this.stateStore.dir);
+    this.scope = config.scope ?? { mode: 'all' };
+
     const nu0voDir = path.join(this.root, '.nu0vo');
     const logDir = config.logDir ?? path.join(nu0voDir, 'logs');
     const cacheDir = config.cacheDir ?? path.join(nu0voDir, 'cache');
 
     this.logger = new AuditLogger(path.join(logDir, `${this.id}.jsonl`));
+    this.repoContext = this.loadContextFile(config.contextFile);
     this.budget = new Budget(config.tokenBudget ?? 200_000);
     this.cache = new CacheStore(cacheDir);
     this.applier = new Applier({
@@ -167,6 +188,7 @@ export class AuditRun {
       maxSteps: config.maxStepsPerAgent ?? 12,
       commandTimeoutMs: config.commandTimeoutMs ?? 120_000,
       signal: this.abort.signal,
+      repoContext: this.repoContext,
       onUsage: (u) => {
         this.tokens.input += u.input ?? 0;
         this.tokens.output += u.output ?? 0;
@@ -199,6 +221,7 @@ export class AuditRun {
     this.state = 'failed';
     this.finishedAt = Date.now();
     this.logger.log('audit_failed', { auditId: this.id, error: this.error });
+    this.persistRun();
     this.emitState();
     return this.buildReport();
   }
@@ -209,6 +232,8 @@ export class AuditRun {
 
     const files = this.enumerateFiles();
     this.filesTotal = files.length;
+    if (this.config.resume) this.loadResume(files);
+    this.persistRun();
     const graph = buildDeps(this.root, files);
     const scored = scoreFiles(this.root, files, graph);
 
@@ -245,6 +270,7 @@ export class AuditRun {
       findings: this.findings.length,
       skipped: this.skipped.length,
     });
+    this.persistRun();
     this.emitState();
     return this.buildReport();
   }
@@ -274,7 +300,171 @@ export class AuditRun {
         }
       }
     }
-    return out.sort();
+    const all = out.sort();
+    if (this.scope.mode === 'all') return all;
+    const changed = new Set(changedFiles(this.root, this.scope));
+    const scoped = all.filter((f) => changed.has(f));
+    this.logger.log('scope_applied', {
+      mode: this.scope.mode,
+      ref: this.scope.mode === 'ref' ? this.scope.ref : undefined,
+      changed: scoped.length,
+      candidates: all.length,
+    });
+    return scoped;
+  }
+
+  private loadContextFile(file?: string): string | undefined {
+    if (!file) return undefined;
+    const abs = path.resolve(this.root, file);
+    if (abs !== this.root && !abs.startsWith(this.root + path.sep)) {
+      this.logger.log('context_rejected', { file, reason: 'outside-root' });
+      return undefined;
+    }
+    try {
+      const stat = fs.statSync(abs);
+      if (!stat.isFile()) return undefined;
+      if (stat.size > 64 * 1024) {
+        this.logger.log('context_rejected', { file, reason: 'too-large' });
+        return undefined;
+      }
+      const text = redact(fs.readFileSync(abs, 'utf8')).text.slice(0, 20_000);
+      this.logger.log('context_loaded', { file, chars: text.length });
+      return text;
+    } catch {
+      this.logger.log('context_rejected', { file, reason: 'unreadable' });
+      return undefined;
+    }
+  }
+
+  /** Hash a file only when it really lives inside the project root. */
+  private hashOfFile(file: string): string {
+    const abs = path.resolve(this.root, file);
+    if (abs !== this.root && !abs.startsWith(this.root + path.sep)) return '';
+    try {
+      return fileHash(abs) ?? '';
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * Model output is data: a finding may claim any `file`. Keep it inside the
+   * project and give every finding its deterministic id.
+   */
+  private normalizeFindings(found: Finding[], fallbackFile: string): Finding[] {
+    const out: Finding[] = [];
+    for (const f of found) {
+      const rel = toPosix(String(f.file ?? '')).replace(/^\.\//, '');
+      const escapes =
+        !rel ||
+        rel.startsWith('/') ||
+        /^[a-zA-Z]:/.test(rel) ||
+        rel === '..' ||
+        rel.startsWith('../') ||
+        rel.includes('/../') ||
+        rel.endsWith('/..');
+      f.file = escapes ? fallbackFile : rel;
+      if (f.fileHash === undefined) f.fileHash = this.hashOfFile(f.file);
+      out.push(f);
+    }
+    return assignFindingIds(out, this.projectId);
+  }
+
+  /** Persist what we know about one file (findings + append-only history). */
+  private recordStage(file: string, stage: RecordStage, findings: Finding[]): void {
+    try {
+      const prev = this.stateStore.readFileRecord(file);
+      const prevById = new Map((prev?.findings ?? []).map((f) => [f.id, f]));
+      const merged: Finding[] = [];
+      const seen = new Set<string>();
+      for (const f of findings) {
+        if (seen.has(f.id)) continue;
+        seen.add(f.id);
+        merged.push(mergeFindingState(prevById.get(f.id), f));
+      }
+      const hash = this.hashOfFile(file);
+      const now = Date.now();
+      const model = stage === 'scouted' ? this.models.scout.model : this.models.reviewer.model;
+      this.stateStore.writeFileRecord({
+        projectId: this.projectId,
+        file,
+        fileHash: hash,
+        stage,
+        scoutModel: this.models.scout.model,
+        reviewerModel: stage === 'reviewed' ? this.models.reviewer.model : prev?.reviewerModel,
+        updatedAt: now,
+        findings: merged,
+        history: [
+          ...(prev?.history ?? []),
+          {
+            at: now,
+            role: stage === 'scouted' ? 'scout' : 'reviewer',
+            model,
+            fileHash: hash,
+            findingIds: merged.map((f) => f.id),
+          },
+        ],
+      });
+    } catch (e) {
+      this.logger.log('state_write_error', { file, error: (e as Error).message });
+    }
+  }
+
+  /**
+   * Resume: reuse per-file records whose file hash and models still match the
+   * current configuration. Reviewed records skip the whole pipeline for that
+   * file; scouted records only skip the scout step.
+   */
+  private loadResume(files: string[]): void {
+    const scoutModel = this.models.scout.model;
+    const reviewerModel = this.models.reviewer.model;
+    for (const file of files) {
+      const rec = this.stateStore.readFileRecord(file);
+      if (!rec) continue;
+      const hash = this.hashOfFile(file);
+      if (!hash || rec.fileHash !== hash) continue;
+      if (rec.scoutModel !== scoutModel) continue;
+
+      const findings = (rec.findings ?? []).map((f) => ({ ...f }));
+      if (rec.stage === 'reviewed') {
+        if (rec.reviewerModel && rec.reviewerModel !== reviewerModel) continue;
+        this.resumedReviewed.add(file);
+        this.covered.push(file);
+        for (const f of findings) this.addFinding(f);
+        this.resumed++;
+        this.logger.log('resume_file', { file, stage: 'reviewed', findings: findings.length });
+      } else {
+        const scoutFindings = findings.filter((f) => f.role === 'scout');
+        this.resumedScouted.add(file);
+        this.covered.push(file);
+        for (const f of scoutFindings) this.addFinding(f);
+        this.resumed++;
+        this.logger.log('resume_file', { file, stage: 'scouted', findings: scoutFindings.length });
+      }
+    }
+  }
+
+  /** Snapshot of the run for the on-disk run history. */
+  private persistRun(): void {
+    try {
+      this.stateStore.writeRun({
+        auditId: this.id,
+        projectId: this.projectId,
+        root: this.root,
+        scope: this.scope,
+        state: this.currentState,
+        startedAt: this.startedAt,
+        finishedAt: this.finishedAt,
+        filesTotal: this.filesTotal,
+        covered: [...this.covered],
+        skipped: [...this.skipped],
+        findingIds: this.findings.map((f) => f.id),
+        tokens: { ...this.tokens },
+        error: this.error,
+      });
+    } catch (e) {
+      this.logger.log('state_write_error', { error: (e as Error).message });
+    }
   }
 
   private addSkipped(entry: SkipEntry): void {
@@ -285,6 +475,8 @@ export class AuditRun {
   }
 
   private addFinding(f: Finding): void {
+    if (!f.id || !f.id.startsWith('finding_')) assignFindingIds([f], this.projectId);
+    if (f.fileHash === undefined) f.fileHash = this.hashOfFile(f.file);
     this.findings.push(f);
     try {
       this.hooks.onFinding?.(f);
@@ -339,6 +531,7 @@ export class AuditRun {
         provider: ref.provider,
         model: ref.model,
         promptVersion: PROMPT_VERSION,
+        contextHash: sha256(this.repoContext ?? ''),
         file,
         fileHash: fileHash(path.join(this.root, file)) ?? '',
         related: this.relatedHashes(file, graph),
@@ -349,6 +542,7 @@ export class AuditRun {
 
   private async scoutFile(file: string, graph: DepGraph): Promise<void> {
     if (this.cancelled) return;
+    if (this.resumedReviewed.has(file) || this.resumedScouted.has(file)) return;
     const content = this.readFileForModel(file);
     if (content === null) return;
 
@@ -357,7 +551,12 @@ export class AuditRun {
     if (cached) {
       this.covered.push(file);
       this.addSkipped({ file, reason: 'cached', detail: 'scout' });
-      for (const f of cached.findings) this.addFinding({ ...f, status: 'open' });
+      const found = this.normalizeFindings(
+        cached.findings.map((f) => ({ ...f, status: 'open' as const })),
+        file,
+      );
+      for (const f of found) this.addFinding(f);
+      this.recordStage(file, 'scouted', found);
       this.logger.log('cache_hit', { role: 'scout', file, key });
       return;
     }
@@ -369,7 +568,10 @@ export class AuditRun {
     this.budget.reserve(500);
 
     try {
-      const found = await runScout(this.runtime, `scout_${file}`, file, content);
+      const found = this.normalizeFindings(
+        await runScout(this.runtime, `scout_${file}`, file, content),
+        file,
+      );
       this.covered.push(file);
       for (const f of found) this.addFinding(f);
       this.cache.set(key, {
@@ -383,6 +585,7 @@ export class AuditRun {
         tokens: { input: 0, output: 0 },
         createdAt: Date.now(),
       });
+      this.recordStage(file, 'scouted', found);
       this.logger.log('scout_done', { file, findings: found.length });
     } catch (e) {
       if (this.cancelled) return;
@@ -406,6 +609,7 @@ export class AuditRun {
 
   private async reviewFile(file: string, scoutFindings: Finding[], graph: DepGraph): Promise<void> {
     if (this.cancelled) return;
+    if (this.resumedReviewed.has(file)) return;
     const content = this.readFileForModel(file);
     if (content === null) return;
 
@@ -415,7 +619,12 @@ export class AuditRun {
     const key = this.cacheKeyFor('reviewer', file, graph, findingsHash);
     const cached = this.cache.get(key);
     if (cached) {
-      this.replaceFindings(file, cached.findings.map((f) => ({ ...f, status: 'open' })));
+      const confirmed = this.normalizeFindings(
+        cached.findings.map((f) => ({ ...f, status: 'open' as const })),
+        file,
+      );
+      this.replaceFindings(file, confirmed);
+      this.recordStage(file, 'reviewed', confirmed);
       this.addSkipped({ file, reason: 'cached', detail: 'reviewer' });
       this.logger.log('cache_hit', { role: 'reviewer', file, key });
       return;
@@ -428,7 +637,10 @@ export class AuditRun {
     this.budget.reserve(500);
 
     try {
-      const confirmed = await runReviewer(this.runtime, `reviewer_${file}`, file, scoutFindings, content);
+      const confirmed = this.normalizeFindings(
+        await runReviewer(this.runtime, `reviewer_${file}`, file, scoutFindings, content),
+        file,
+      );
       this.replaceFindings(file, confirmed);
       this.cache.set(key, {
         key,
@@ -441,6 +653,7 @@ export class AuditRun {
         tokens: { input: 0, output: 0 },
         createdAt: Date.now(),
       });
+      this.recordStage(file, 'reviewed', confirmed);
       this.logger.log('review_done', { file, confirmed: confirmed.length });
     } catch (e) {
       if (this.cancelled) return;
@@ -519,6 +732,11 @@ export class AuditRun {
       budget: this.budget.snapshot(),
       pendingApprovalIds: pending.map((p) => p.id),
       skippedSummary,
+      verdicts: {
+        confirmed: this.findings.filter((f) => f.verdict === 'confirmed').length,
+        falsePositive: this.findings.filter((f) => f.verdict === 'false-positive').length,
+        fixed: this.findings.filter((f) => f.verdict === 'fixed').length,
+      },
     };
   }
 
@@ -547,6 +765,113 @@ export class AuditRun {
     return res;
   }
 
+  /**
+   * Re-check existing findings with the reviewer role. Every finding gets a
+   * verdict: `confirmed` (the reviewer still reports it), `fixed` (the file
+   * changed since the finding was recorded and it is no longer reported) or
+   * `false-positive`.
+   */
+  async revalidate(opts: { file?: string } = {}): Promise<RevalidateResult> {
+    if (this.state === 'queued' || this.state === 'running') {
+      throw new Error('audit is still running');
+    }
+    const targets = this.findings.filter((f) => !opts.file || f.file === opts.file);
+    const byFile = new Map<string, Finding[]>();
+    for (const f of targets) {
+      const arr = byFile.get(f.file) ?? [];
+      arr.push(f);
+      byFile.set(f.file, arr);
+    }
+
+    let confirmed = 0;
+    let falsePositive = 0;
+    let fixed = 0;
+    let errors = 0;
+
+    for (const [file, list] of byFile) {
+      if (this.cancelled) break;
+      const content = this.readFileForModel(file);
+      if (content === null) {
+        errors++;
+        continue;
+      }
+      if (!this.budget.canSpend(500)) {
+        this.addSkipped({ file, reason: 'budget', detail: 'revalidate' });
+        errors++;
+        continue;
+      }
+      this.budget.reserve(500);
+      try {
+        const recheck = this.normalizeFindings(
+          await runReviewer(this.runtime, `revalidate_${file}`, file, list, content),
+          file,
+        );
+        const byId = new Map(recheck.map((f) => [f.id, f]));
+        const currentHash = this.hashOfFile(file);
+        for (const f of list) {
+          const match = byId.get(f.id) ?? this.matchRecheck(f, recheck);
+          if (match) {
+            f.severity = match.severity;
+            if (match.line) f.line = match.line;
+            if (match.evidence) f.evidence = match.evidence;
+            if (match.explanation) f.explanation = match.explanation;
+            f.confidence = match.confidence;
+            f.verdict = 'confirmed';
+            confirmed++;
+          } else if (f.fileHash && currentHash && f.fileHash !== currentHash) {
+            f.verdict = 'fixed';
+            fixed++;
+          } else {
+            f.verdict = 'false-positive';
+            falsePositive++;
+          }
+          f.revalidatedAt = Date.now();
+        }
+        this.recordStage(file, 'reviewed', list);
+        this.logger.log('revalidate_done', { file, findings: list.length });
+      } catch (e) {
+        if (this.cancelled) break;
+        errors++;
+        if (e instanceof BudgetExhaustedError) {
+          this.addSkipped({ file, reason: 'budget', detail: 'revalidate' });
+        } else {
+          this.logger.log('revalidate_error', { file, error: (e as Error).message });
+        }
+      } finally {
+        this.budget.release(500);
+      }
+    }
+
+    this.logger.log('revalidate_finished', { checked: targets.length, confirmed, falsePositive, fixed, errors });
+    return { checked: targets.length, confirmed, falsePositive, fixed, errors };
+  }
+
+  /** Fallback match when the reviewer rewords a title: same category, same line. */
+  private matchRecheck(f: Finding, recheck: Finding[]): Finding | undefined {
+    return recheck.find(
+      (c) =>
+        c.category === f.category &&
+        c.file === f.file &&
+        (f.line === undefined || c.line === undefined || Math.abs(c.line - f.line) <= 2),
+    );
+  }
+
+  /** Render the current report as markdown and write it into the reports dir. */
+  exportMarkdown(): { path: string; markdown: string } {
+    const markdown = renderMarkdownReport(this.buildReport());
+    const file = this.stateStore.writeReport(this.id, markdown);
+    this.logger.log('report_exported', { auditId: this.id, path: file, format: 'markdown' });
+    return { path: file, markdown };
+  }
+
+  /** Write the JSON report into the reports dir. */
+  exportJson(): { path: string; report: AuditReport } {
+    const report = this.buildReport();
+    const file = this.stateStore.writeReportFile(this.id, 'json', JSON.stringify(report, null, 2));
+    this.logger.log('report_exported', { auditId: this.id, path: file, format: 'json' });
+    return { path: file, report };
+  }
+
   /** Stop the audit: abort in-flight model calls, reject pending approvals, mark cancelled. */
   cancel(): void {
     if (this.cancelled) return;
@@ -559,6 +884,7 @@ export class AuditRun {
     this.state = 'cancelled';
     this.finishedAt = Date.now();
     this.logger.log('audit_cancelled', { auditId: this.id });
+    this.persistRun();
     this.emitState();
   }
 
@@ -583,7 +909,9 @@ export class AuditRun {
   buildReport(): AuditReport {
     return {
       auditId: this.id,
+      projectId: this.projectId,
       root: this.root,
+      scope: this.scope,
       startedAt: this.startedAt,
       finishedAt: this.finishedAt,
       state: this.currentState,
@@ -599,9 +927,18 @@ export class AuditRun {
       })),
       tokens: { ...this.tokens },
       budget: this.budget.snapshot(),
+      resumed: this.resumed,
       error: this.error,
     };
   }
+}
+
+export interface RevalidateResult {
+  checked: number;
+  confirmed: number;
+  falsePositive: number;
+  fixed: number;
+  errors: number;
 }
 
 export function startAudit(config: AuditConfig, hooks: AuditHooks = {}): AuditRun {

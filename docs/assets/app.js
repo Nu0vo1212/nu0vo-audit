@@ -21,6 +21,8 @@
     { slug: 'approval',      page: 'approval',     title: '审批机制' },
     { slug: 'mcp-tools',     page: 'tools',        title: 'MCP 工具' },
     { slug: 'configuration', page: 'config',       title: '配置项' },
+    { slug: 'scope',         page: 'scope',        title: '范围与恢复' },
+    { slug: 'lifecycle',     page: 'lifecycle',    title: '复核与导出' },
     { slug: 'security',      page: 'security',     title: '安全模型' },
     { slug: 'testing',       page: 'testing',      title: '测试与自审' },
     { slug: 'limits',        page: 'limits',       title: '当前限制' },

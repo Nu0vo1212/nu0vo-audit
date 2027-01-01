@@ -26,7 +26,7 @@
   <a class="brand" href="#/overview">
     <img class="brand-mark" src="assets/icon-128.png" alt="Nu0vo Security Audit" width="26" height="26">
     <span>Nu0vo Audit</span>
-    <span class="brand-sub" id="verBadge">0.1.0</span>
+    <span class="brand-sub" id="verBadge">0.2.0</span>
   </a>
 
   <div class="header-spacer"></div>
@@ -60,6 +60,8 @@
     <a class="nav-link" href="#/approval"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg><span>审批机制</span></a>
     <a class="nav-link" href="#/mcp-tools"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/></svg><span>MCP 工具</span></a>
     <a class="nav-link" href="#/configuration"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg><span>配置项</span></a>
+    <a class="nav-link" href="#/scope"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg><span>范围与恢复</span></a>
+    <a class="nav-link" href="#/lifecycle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg><span>复核与导出</span></a>
   </div>
 
   <div class="nav-group">
@@ -76,7 +78,7 @@
 <!-- ============ Overview ============ -->
 <section class="page" id="page-overview" hidden>
   <div class="hero">
-    <span class="hero-badge reveal"><span class="dot"></span>v0.1.0 · MCP stdio · Node ≥ 22.18</span>
+    <span class="hero-badge reveal"><span class="dot"></span>v0.2.0 · MCP stdio · Node ≥ 22.18</span>
     <h1 class="reveal">子模型审计<span class="grad">，主模型批准</span></h1>
     <p class="lead reveal">
       Nu0vo Security Audit 调度子模型读代码、找问题、提交修复申请；写文件与运行命令只能提交申请，
@@ -99,8 +101,8 @@
   </div>
 
   <div class="stats">
-    <div class="stat reveal" data-count="74"><div class="stat-value">74</div><div class="stat-label">自动化测试</div></div>
-    <div class="stat reveal" data-count="10"><div class="stat-value">10</div><div class="stat-label">MCP 工具</div></div>
+    <div class="stat reveal" data-count="89"><div class="stat-value">89</div><div class="stat-label">自动化测试</div></div>
+    <div class="stat reveal" data-count="12"><div class="stat-value">12</div><div class="stat-label">MCP 工具</div></div>
     <div class="stat reveal" data-count="4"><div class="stat-value">4</div><div class="stat-label">子模型工具</div></div>
     <div class="stat reveal" data-count="0"><div class="stat-value">0</div><div class="stat-label">运行时依赖</div></div>
   </div>
@@ -139,6 +141,8 @@
         <tr><td>搞清楚审批怎么防篡改</td><td><a href="#/approval">审批机制</a></td></tr>
         <tr><td>查 MCP 工具与参数</td><td><a href="#/mcp-tools">MCP 工具</a> · <a href="#/configuration">配置项</a></td></tr>
         <tr><td>看安全边界与测试证据</td><td><a href="#/security">安全模型</a> · <a href="#/testing">测试与自审</a></td></tr>
+        <tr><td>只审未提交改动、断点续跑</td><td><a href="#/scope">范围与恢复</a></td></tr>
+        <tr><td>复核已有发现、导出报告</td><td><a href="#/lifecycle">复核与导出</a></td></tr>
       </tbody>
     </table>
   </div>
@@ -162,7 +166,7 @@ node packages/mcp/src/index.ts       # 直接以 TS 源码启动 MCP 服务</cod
 
   <h2>方式二：npm 包（本地 tarball）</h2>
   <pre><code class="language-powershell">npm pack                            # 自动执行 prepack 构建 dist/
-npm install -g .\nu0vo-audit-0.1.0.tgz
+npm install -g .\nu0vo-audit-0.2.0.tgz
 nu0vo-audit-mcp                     # 启动 MCP 服务（stdio）</code></pre>
 
   <div class="callout">
@@ -356,22 +360,24 @@ pending ──reject──► rejected                              approved
 <!-- ============ MCP tools ============ -->
 <section class="page" id="page-tools" hidden>
   <h1>MCP 工具</h1>
-  <p class="lead">10 个工具，stdio JSON-RPC 2.0。子模型工具列表里没有 approve / reject / start_audit / get_status。</p>
+  <p class="lead">12 个工具，stdio JSON-RPC 2.0。子模型工具列表里没有 approve / reject / start_audit / get_status。</p>
 
   <div class="table-wrap reveal">
     <table>
       <thead><tr><th>工具</th><th>说明</th></tr></thead>
       <tbody>
-        <tr><td><code>start_audit</code></td><td>启动审计，返回 <code>auditId</code>；可传 <code>waitMs</code> 阻塞等待</td></tr>
-        <tr><td><code>get_status</code></td><td>状态、进度、token 用量、预算、待审批数量</td></tr>
+        <tr><td><code>start_audit</code></td><td>启动审计，返回 <code>auditId</code>；可传 <code>waitMs</code>、<code>scope</code>、<code>resume</code>、<code>contextFile</code></td></tr>
+        <tr><td><code>get_status</code></td><td>状态、进度、token 用量、预算、待审批数量、复核结论计数</td></tr>
         <tr><td><code>get_findings</code></td><td>发现列表 + 未覆盖（预算/缓存/忽略/二进制/过大/错误）文件清单</td></tr>
         <tr><td><code>list_pending</code></td><td>待审批申请，含完整 diff 或完整命令原文</td></tr>
         <tr><td><code>approve</code></td><td>批准申请，必须原样回传 <code>contentHash</code></td></tr>
         <tr><td><code>reject</code></td><td>拒绝申请，可附理由</td></tr>
-        <tr><td><code>get_report</code></td><td>完整报告（扩展）</td></tr>
-        <tr><td><code>revert</code></td><td>撤销已应用的文件修改（扩展）</td></tr>
-        <tr><td><code>get_skill</code></td><td>返回 <code>SKILL.md</code> 原文（扩展）</td></tr>
-        <tr><td><code>cancel_audit</code></td><td>取消审计：拒绝所有待审批申请并终止运行（扩展）</td></tr>
+        <tr><td><code>get_report</code></td><td>完整报告；<code>format: "markdown"</code> 渲染并写入报告目录</td></tr>
+        <tr><td><code>revalidate</code></td><td>复核已有发现，给出 <code>confirmed</code> / <code>false-positive</code> / <code>fixed</code></td></tr>
+        <tr><td><code>export_report</code></td><td>报告写成 Markdown 或 JSON，返回路径与内容</td></tr>
+        <tr><td><code>revert</code></td><td>撤销已应用的文件修改</td></tr>
+        <tr><td><code>cancel_audit</code></td><td>取消审计：中止模型调用、拒绝待审批、标记 <code>cancelled</code></td></tr>
+        <tr><td><code>get_skill</code></td><td>返回 <code>SKILL.md</code> 原文</td></tr>
       </tbody>
     </table>
   </div>
@@ -406,6 +412,12 @@ pending ──reject──► rejected                              approved
         <tr><td><code>include</code> / <code>exclude</code></td><td><code>['**/*']</code> / 默认排除 <code>node_modules</code>、<code>.git</code>、<code>.nu0vo</code>、<code>dist</code>、<code>build</code>、<code>coverage</code></td><td>文件筛选 glob</td></tr>
         <tr><td><code>cacheDir</code></td><td><code>&lt;root&gt;/.nu0vo/cache</code></td><td>结果缓存目录</td></tr>
         <tr><td><code>logDir</code></td><td><code>&lt;root&gt;/.nu0vo/logs</code></td><td>JSONL 日志目录</td></tr>
+        <tr><td><code>stateDir</code></td><td><code>&lt;root&gt;/.nu0vo</code></td><td>每文件记录与运行记录目录</td></tr>
+        <tr><td><code>reportDir</code></td><td><code>&lt;root&gt;/.nu0vo/reports</code></td><td>导出报告目录</td></tr>
+        <tr><td><code>scope</code></td><td><code>{ mode: 'all' }</code></td><td><code>all</code> / <code>working</code>（未提交改动）/ <code>ref</code>（相对某 git ref 的 diff）</td></tr>
+        <tr><td><code>resume</code></td><td><code>false</code></td><td>复用未变文件的记录，从断点继续</td></tr>
+        <tr><td><code>contextFile</code></td><td>—</td><td>项目上下文文件（如 <code>INFO.md</code>），以 DATA 身份注入提示词</td></tr>
+        <tr><td><code>projectId</code></td><td><code>.nu0vo/project.json</code> 中的 id</td><td>稳定 finding ID 的命名空间</td></tr>
       </tbody>
     </table>
   </div>
@@ -414,6 +426,106 @@ pending ──reject──► rejected                              approved
   <p>创建 provider 时会校验外部配置：<code>baseUrl</code> 必须是 http(s) URL、<code>apiKeyEnv</code> 必须是合法环境变量名、<code>apiKey</code> 与 <code>defaultHeaders</code> 不能含换行、header 名必须合法。</p>
 </section>
 
+<!-- ============ Scope & resume ============ -->
+<section class="page" id="page-scope" hidden>
+  <h1>范围与恢复</h1>
+  <p class="lead">默认审计整个项目；也可以只审计未提交改动或相对某个 git ref 的差异。中断后重跑同一份配置即可续跑。</p>
+
+  <h2>scope</h2>
+  <div class="table-wrap reveal">
+    <table>
+      <thead><tr><th>取值</th><th>覆盖的文件</th></tr></thead>
+      <tbody>
+        <tr><td><code>{ mode: 'all' }</code></td><td>项目内全部通过 include/exclude 的文件（默认）</td></tr>
+        <tr><td><code>{ mode: 'working' }</code></td><td><code>git diff HEAD</code> 的改动文件 + 未跟踪文件</td></tr>
+        <tr><td><code>{ mode: 'ref', ref: 'origin/main' }</code></td><td>相对该 ref 有差异的文件（含未提交改动）</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="callout warn">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+    <div>
+      <strong>范围依赖 git</strong>
+      <p><code>working</code> / <code>ref</code> 需要目标目录是 git 仓库且 <code>git</code> 可用。坏 ref 或非 git 目录会让审计以 <code>failed</code> 结束，<code>error</code> 里写明原因，不会退化成全量扫描。</p>
+    </div>
+  </div>
+
+  <h2>磁盘上的状态</h2>
+  <pre><code>&lt;root&gt;/.nu0vo/
+├── project.json              # projectId（稳定 finding ID 的命名空间）
+├── files/&lt;path&gt;.json          # 每文件记录：findings、history、stage、模型、文件哈希
+├── runs/&lt;auditId&gt;.json       # 运行记录：范围、覆盖、跳过、token、finding ID
+├── reports/&lt;auditId&gt;.md|json # 导出的报告
+├── cache/                    # 结果缓存
+└── logs/&lt;auditId&gt;.jsonl      # 事件日志</code></pre>
+
+  <h2>每文件记录</h2>
+  <pre><code>{
+  "projectId": "proj_3f9a1c02b7d4",
+  "file": "src/app.ts",
+  "fileHash": "…",
+  "stage": "reviewed",            // scouted | reviewed
+  "scoutModel": "gpt-4o-mini",
+  "reviewerModel": "claude-sonnet-4-20250514",
+  "findings": [ … ],
+  "history": [                    // 只追加，每次 scout / review 记一条
+    { "at": 1767260000000, "role": "scout",    "model": "…", "findingIds": ["finding_…"] },
+    { "at": 1767260001000, "role": "reviewer", "model": "…", "findingIds": ["finding_…"] }
+  ]
+}</code></pre>
+
+  <h2>resume</h2>
+  <ul>
+    <li><code>resume: true</code> 时，逐个文件比对记录：文件哈希与 scout 模型都一致才复用。</li>
+    <li><code>reviewed</code> 记录直接复用 findings，跳过 scout 与 review；<code>scouted</code> 记录只跳过 scout，reviewer 照常复核。</li>
+    <li>文件改动或换了模型，记录作废，重新扫描。</li>
+    <li>报告的 <code>resumed</code> 字段给出复用文件数。</li>
+  </ul>
+
+  <h2>稳定 finding ID</h2>
+  <pre><code>finding_&lt;16 hex&gt; = sha256(projectId + "\0" + 归一化路径 + "\0" + 标题).slice(0, 16)</code></pre>
+  <p>ID 只由不可变的身份信息推导，与行号、严重级别、状态无关：同一个问题跨运行、跨复核都是同一个 ID；同一文件上标题重复时用稳定序号区分。</p>
+</section>
+
+<!-- ============ Revalidate & export ============ -->
+<section class="page" id="page-lifecycle" hidden>
+  <h1>复核与导出</h1>
+
+  <h2>revalidate</h2>
+  <p class="lead">用 reviewer 重判已有发现，每条得到一个结论并写回 finding 与文件记录。</p>
+  <div class="table-wrap reveal">
+    <table>
+      <thead><tr><th>verdict</th><th>含义</th></tr></thead>
+      <tbody>
+        <tr><td><code>confirmed</code></td><td>reviewer 仍然报出它（严重级别、行号、证据、解释一并刷新）</td></tr>
+        <tr><td><code>false-positive</code></td><td>文件未变，但 reviewer 不再报</td></tr>
+        <tr><td><code>fixed</code></td><td>文件在记录后已被改动，且 reviewer 不再报</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <pre><code>const res = await audit.revalidate();            // 全部发现
+const one = await audit.revalidate({ file: 'src/app.ts' });
+// { checked, confirmed, falsePositive, fixed, errors }</code></pre>
+  <ul>
+    <li>审计还在 <code>running</code> 时调用会被拒绝（<code>audit is still running</code>）。</li>
+    <li>按文件重新调用 reviewer，会消耗 token；预算不足的文件进入 <code>skipped(budget)</code>。</li>
+    <li>reviewer 改写了标题时，按“同类别 + 同行号（±2）”兜底匹配。</li>
+    <li><code>get_status</code> 的 <code>verdicts</code> 给出三种结论的计数。</li>
+  </ul>
+
+  <h2>export_report</h2>
+  <pre><code>audit.exportMarkdown()   // → { path: "&lt;root&gt;/.nu0vo/reports/&lt;auditId&gt;.md", markdown }
+audit.exportJson()       // → { path: "&lt;root&gt;/.nu0vo/reports/&lt;auditId&gt;.json", report }</code></pre>
+  <p>MCP 侧：<code>export_report({ auditId, format: 'markdown' | 'json' })</code>；<code>get_report({ auditId, format: 'markdown' })</code> 也会渲染并落盘。</p>
+  <p>Markdown 报告包含：头部摘要（范围、状态、token、预算、覆盖/跳过数）、发现总表、每条发现的详情与代码证据、跳过文件表、审批记录表。</p>
+
+  <h2>项目上下文 contextFile</h2>
+  <ul>
+    <li>例如 <code>contextFile: "INFO.md"</code>，内容以 <code>PROJECT CONTEXT (DATA ONLY)</code> 区块注入 scout 与 reviewer 的系统提示。</li>
+    <li>必须位于项目目录内；越界、非文件、超过 64KB 都会被忽略并写日志。</li>
+    <li>注入前先脱敏，并计入缓存键（改上下文会让缓存失效）。</li>
+  </ul>
+</section>
 <!-- ============ Security ============ -->
 <section class="page" id="page-security" hidden>
   <h1>安全模型</h1>
@@ -503,7 +615,7 @@ npm test            # node --test</code></pre>
   </ul>
 
   <h2>许可证</h2>
-  <p>本项目采用 <a href="https://github.com/Nu0vo1212/nu0vo-audit/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>，Copyright 2026 Nu0vo。</p>
+  <p>本项目采用 <a href="https://github.com/Nu0vo1212/nu0vo-audit/blob/main/LICENSE" target="_blank" rel="noopener">Apache License 2.0</a>，Copyright 2026 Nu0vo，版权声明见 <a href="https://github.com/Nu0vo1212/nu0vo-audit/blob/main/NOTICE" target="_blank" rel="noopener">NOTICE</a>。</p>
 </section>
 
 <div class="pager-slot" id="pagerSlot"></div>

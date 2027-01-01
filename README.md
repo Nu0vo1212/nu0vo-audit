@@ -5,11 +5,11 @@
 </div>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.0-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.2.0-blue" alt="Version">
   <img src="https://img.shields.io/badge/node-%3E%3D22.18-brightgreen" alt="Node">
   <img src="https://img.shields.io/badge/protocol-MCP%20stdio-orange" alt="Protocol">
-  <img src="https://img.shields.io/badge/tests-74%20passing-success" alt="Tests">
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
+  <img src="https://img.shields.io/badge/tests-89%20passing-success" alt="Tests">
+  <img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="License">
 </p>
 
 ---
@@ -90,6 +90,17 @@ pending ──reject──► rejected                              approved
 - 固定提示前缀（带 `PROMPT_VERSION`），`promptCacheKey` 传给 provider 以命中缓存。
 - 设 token 预算上限（含预留机制，避免并发超支）；因预算或缓存没查的文件必须在报告的 `skipped` 中列出。
 
+### 状态、范围与复核
+
+- **稳定 finding ID**：`finding_<16 hex>` = `sha256(projectId, 归一化路径, 标题)`，不依赖行号、严重级别或状态。同一个问题跨运行、跨复核都是同一个 ID。
+- **每文件一份记录** `<root>/.nu0vo/files/<path>.json`：findings、`history`（只追加，每次 scout/review 记一条）、阶段（`scouted`/`reviewed`）、模型与文件哈希。
+- **运行记录** `<root>/.nu0vo/runs/<auditId>.json`：范围、覆盖、跳过、token、finding ID。
+- **恢复（resume）**：`resume: true` 时，文件哈希与模型都一致的文件直接复用记录——`reviewed` 跳过 scout 与 review，`scouted` 只跳过 scout；中断后重跑从断点继续。
+- **范围（scope）**：`all`（默认）、`working`（未提交改动 + untracked）、`ref`（相对某个 git ref 的 diff，如 `origin/main`）。范围外的文件不进入审计。
+- **复核（revalidate）**：用 reviewer 重判已有 findings，给出 `confirmed` / `false-positive` / `fixed`（文件已变且不再报）三种结论，写回 finding 与记录。
+- **导出（export_report）**：Markdown 或 JSON 报告写到 `<root>/.nu0vo/reports/<auditId>.md|.json`。
+- **项目上下文**：`contextFile`（如 `INFO.md`）内容以 DATA 身份注入 scout/reviewer 提示词并计入缓存键；越界或过大直接忽略。
+
 ### 安全
 
 - 被审代码一律当数据：提示词里明确声明，模型输出仅按 JSON 解析，不执行。
@@ -112,7 +123,7 @@ pending ──reject──► rejected                              approved
 
 ```powershell
 npm pack                            # 自动执行 prepack 构建 dist/
-npm install -g .\nu0vo-audit-0.1.0.tgz
+npm install -g .\nu0vo-audit-0.2.0.tgz
 nu0vo-audit-mcp                     # 启动 MCP 服务（stdio）
 ```
 
@@ -160,7 +171,10 @@ start_audit({ root, providers, models, tokenBudget, concurrency })
 → 逐条读 payload 原文（完整 diff 或完整命令原文）→ approve({ requestId, contentHash }) 或 reject({ requestId, reason })
 → 重复直到 state === 'completed'
 → get_findings({ auditId }) 查看发现与未覆盖清单
+→ 可选：revalidate({ auditId }) 复核已有发现，export_report({ auditId, format: 'markdown' }) 导出报告
 ```
+
+`scope` 可限定为未提交改动（`{ mode: 'working' }`）或相对某个 git ref 的 diff（`{ mode: 'ref', ref: 'origin/main' }`）；`resume: true` 会复用未变文件的记录，从中断处继续。
 
 完整的使用说明与 10 条审批准则见 [SKILL.md](SKILL.md)（该文件只写给主模型看）。
 
@@ -211,15 +225,18 @@ node examples/real-audit.ts
 
 | 工具 | 说明 |
 |---|---|
-| `start_audit` | 启动审计，返回 `auditId`；可传 `waitMs` 阻塞等待 |
-| `get_status` | 状态、进度、token 用量、预算、待审批数量 |
+| `start_audit` | 启动审计，返回 `auditId`；可传 `waitMs`、`scope`、`resume`、`contextFile` |
+| `get_status` | 状态、进度、token 用量、预算、待审批数量、复核结论计数 |
 | `get_findings` | 发现列表 + 未覆盖（预算/缓存/忽略/二进制/过大/错误）文件清单 |
 | `list_pending` | 待审批申请，含完整 diff 或完整命令原文 |
 | `approve` | 批准申请，必须原样回传 `contentHash` |
 | `reject` | 拒绝申请，可附理由 |
-| `get_report` | 完整报告（扩展） |
-| `revert` | 撤销已应用的文件修改（扩展） |
-| `get_skill` | 返回 `SKILL.md` 原文（扩展） |
+| `get_report` | 完整报告；`format: "markdown"` 渲染并写入报告目录 |
+| `revalidate` | 复核已有发现，给出 `confirmed` / `false-positive` / `fixed` 结论 |
+| `export_report` | 把报告写成 Markdown 或 JSON，返回路径与内容 |
+| `revert` | 撤销已应用的文件修改 |
+| `cancel_audit` | 取消审计：中止模型调用、拒绝待审批、标记 `cancelled` |
+| `get_skill` | 返回 `SKILL.md` 原文 |
 
 ## 配置项（`AuditConfig`）
 
@@ -239,6 +256,12 @@ node examples/real-audit.ts
 | `include` / `exclude` | `['**/*']` / 默认排除 `node_modules`、`.git`、`.nu0vo`、`dist`、`build`、`coverage` | 文件筛选 glob |
 | `cacheDir` | `<root>/.nu0vo/cache` | 结果缓存目录 |
 | `logDir` | `<root>/.nu0vo/logs` | JSONL 日志目录 |
+| `stateDir` | `<root>/.nu0vo` | 每文件记录与运行记录目录 |
+| `reportDir` | `<root>/.nu0vo/reports` | 导出报告目录 |
+| `scope` | `{ mode: 'all' }` | `all` / `working`（未提交改动）/ `ref`（相对某 git ref 的 diff） |
+| `resume` | `false` | 复用未变文件的记录，从断点继续 |
+| `contextFile` | — | 项目上下文文件（如 `INFO.md`），以 DATA 身份注入提示词 |
+| `projectId` | `.nu0vo/project.json` 中的 id | 稳定 finding ID 的命名空间 |
 
 ## 目录结构
 
@@ -247,10 +270,10 @@ nu0vo-audit/
 ├── package.json          # 包名 nu0vo-audit，bin: nu0vo-audit-mcp
 ├── SKILL.md              # 只给主模型：使用说明 + 审批准则
 ├── README.md
-├── LICENSE               # MIT
-├── icon-512.png
+├── LICENSE               # Apache-2.0
+├── NOTICE                # 版权声明\n├── icon-512.png
 ├── docs/
-│   └── TESTING.md        # 测试清单与未测部分
+│   ├── index.html        # GitHub Pages 文档站\n│   └── TESTING.md        # 测试清单与未测部分
 ├── examples/
 │   ├── demo-project/     # 含故意漏洞的演示项目
 │   └── real-audit.ts     # 真实端点完整流程脚本
@@ -258,7 +281,7 @@ nu0vo-audit/
 │   ├── core/src/         # provider、沙盒、审批、调度、风险排序、缓存、agent loop、编排
 │   └── mcp/src/          # stdio JSON-RPC MCP 服务
 ├── dist/                 # npm run build 产物（发布包入口）
-└── tests/                # 74 项测试
+└── tests/                # 89 项测试
 ```
 
 ## 测试与质量
@@ -268,7 +291,7 @@ npm run typecheck   # tsc --noEmit
 npm test            # node --test
 ```
 
-本次结果：**类型检查 0 错误，74 项测试通过，0 失败**（Windows 11 + Node 24.19.0）。CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令。
+本次结果：**类型检查 0 错误，89 项测试通过，0 失败**（Windows 11 + Node 24.19.0）。CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令。
 
 覆盖：
 
@@ -282,6 +305,11 @@ npm test            # node --test
 - 过期批准在计时器未触发时也被拒绝、取消审计、撤销后 finding 状态回滚
 - 命令执行：非零退出码与 stderr、多行输出、64KB 精确截断、超时杀进程、超时后子进程持有管道不挂起、cwd、环境变量剔除
 - MCP 协议与真实 stdio 子进程、provider 适配器（本地 HTTP mock）、限流退避
+- 稳定 finding ID（与行号/严重级别/路径写法无关、同标题稳定去重）
+- 每文件记录与只追加的历史、运行记录、resume（未变文件 0 次模型调用；文件改动后重扫；中断后续跑只补未完成文件）
+- 范围（`working` / `ref`，临时 git 仓库实跑；坏 ref 或非 git 目录给出明确失败）
+- 复核三态（`confirmed` / `fixed` / `false-positive`）与结论落盘、审计进行中拒绝复核
+- Markdown / JSON 导出、`contextFile` 注入与越界忽略、模型伪造 `file` 路径回落
 
 另用真实 OpenAI 兼容端点（`deepseek-v4.1-flash`）跑通完整流程：4 个发现全部 `fix-applied`，最终文件同时保留 4 个修复。第一次真实运行暴露的并发覆盖问题已修复并加了回归测试。
 
@@ -300,10 +328,13 @@ npm test            # node --test
 - **命令撤销**：`revert` 只支持文件写入撤销，已执行的命令无法撤销。
 - **传输方式**：MCP 只实现了 stdio，HTTP/SSE 未实现。
 - **预算估算**：每个文件固定按 500 token 预估（含预留机制），不是按真实 token 精确计算。
+- **复核成本**：`revalidate` 按文件重新调用 reviewer，会消耗 token；结论取决于 reviewer 判断，标题被改写时按“同类别、同行号”兜底匹配。
+- **恢复条件**：`resume` 只复用文件哈希与模型都一致的记录；换模型或改文件会重新扫描。
+- **范围依赖 git**：`working` / `ref` 需要目标目录是 git 仓库且 `git` 可用，否则审计失败并在 `error` 中说明。
 
 ## License
 
-本项目采用 [MIT License](LICENSE)。
+本项目采用 [Apache License 2.0](LICENSE)，版权声明见 [NOTICE](NOTICE)。
 
 ```
 Copyright 2026 Nu0vo

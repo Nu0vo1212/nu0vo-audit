@@ -13,6 +13,7 @@
 3. 用 `list_pending` 拉取待审批申请。
 4. 逐条阅读申请中的**完整 diff** 或**完整命令原文**，判断后调用 `approve` 或 `reject`。
 5. 用 `get_findings` 查看发现，用 `get_report` 查看完整报告（含未覆盖文件）。
+6. 可选：`revalidate` 复核已有发现，`export_report` 导出 Markdown / JSON 报告。
 
 `start_audit` 是异步的，立即返回 `auditId`。可传 `waitMs` 让它最多阻塞等待一段时间。
 
@@ -20,15 +21,18 @@
 
 | 工具 | 作用 |
 |---|---|
-| `start_audit` | 启动审计，返回 `auditId` |
-| `get_status` | 状态、进度、token 用量、待审批数量 |
+| `start_audit` | 启动审计，返回 `auditId`；可传 `scope` / `resume` / `contextFile` |
+| `get_status` | 状态、进度、token 用量、待审批数量、复核结论计数 |
 | `get_findings` | 发现列表 + 未覆盖（预算/缓存）文件清单 |
 | `list_pending` | 待审批申请（含完整 diff / 完整命令原文） |
 | `approve` | 批准申请，必须原样回传 `contentHash` |
 | `reject` | 拒绝申请，可附理由 |
-| `get_report` | 完整报告（扩展） |
-| `revert` | 撤销已应用的文件修改（扩展） |
-| `get_skill` | 取回本文件（扩展） |
+| `get_report` | 完整报告；`format: "markdown"` 渲染并写入报告目录 |
+| `revalidate` | 复核已有发现，给出 `confirmed` / `false-positive` / `fixed` |
+| `export_report` | 报告写成 Markdown 或 JSON，返回路径与内容 |
+| `revert` | 撤销已应用的文件修改 |
+| `cancel_audit` | 取消审计：中止模型调用、拒绝待审批、标记 `cancelled` |
+| `get_skill` | 取回本文件 |
 
 ## 3. 审批准则（重要）
 
@@ -54,7 +58,17 @@ start_audit({ root: "<项目路径>", models: { scout, reviewer, fixer }, tokenB
 → 对每条：读 payload 原文 → approve({ requestId, contentHash }) 或 reject({ requestId, reason })
 → 重复直到 state === 'completed'
 → get_findings({ auditId }) 查看结果与未覆盖清单
+→ 可选：revalidate({ auditId }) → export_report({ auditId, format: 'markdown' })
 ```
+
+## 4.1 范围、恢复与上下文
+
+- `scope: { mode: 'all' }`（默认）审计全部文件。
+- `scope: { mode: 'working' }` 只审计未提交改动和未跟踪文件。
+- `scope: { mode: 'ref', ref: 'origin/main' }` 只审计相对该 ref 有差异的文件。
+- 范围需要目标目录是 git 仓库；`git diff` 失败时审计以 `failed` 结束，`error` 里有原因。
+- `resume: true`：文件哈希与模型都没变的文件直接复用上次的记录（`reviewed` 跳过 scout+review，`scouted` 只跳过 scout）。中断后重跑同一条命令即可续跑。
+- `contextFile: "INFO.md"`：项目上下文，作为 DATA 注入提示词；必须在项目目录内，越界或过大被忽略。
 
 ## 5. 报告中的未覆盖文件
 
@@ -66,6 +80,16 @@ start_audit({ root: "<项目路径>", models: { scout, reviewer, fixer }, tokenB
 - `binary` / `too-large` / `error`
 
 **必须在最终答复中向用户说明这些未覆盖文件**，不能声称"已全面审计"。
+
+## 5.1 复核结论（revalidate）
+
+`revalidate` 用 reviewer 重判已有发现，每条得到 `verdict`：
+
+- `confirmed`：reviewer 仍然报出它
+- `false-positive`：文件未变但 reviewer 不再报
+- `fixed`：文件在记录后已被改动，且 reviewer 不再报
+
+复核会消耗 token（按文件重新调用 reviewer）。`fixed` 只代表"文件变了且不再报"，是否真的修好仍需看 diff。
 
 ## 6. 子模型能做什么
 

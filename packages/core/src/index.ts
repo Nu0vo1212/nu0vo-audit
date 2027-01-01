@@ -1,6 +1,6 @@
 export * from './types.ts';
 export { startAudit, AuditRun } from './audit.ts';
-export type { AuditHooks } from './audit.ts';
+export type { AuditHooks, RevalidateResult } from './audit.ts';
 export { createProvider, FakeProvider, RateLimitError, ProviderError, BudgetExhaustedError } from './provider/index.ts';
 export { createOpenAICompatProvider } from './provider/openai-compat.ts';
 export { createAnthropicProvider } from './provider/anthropic.ts';
@@ -24,3 +24,8 @@ export { runScout, runReviewer, runFixer, parseFindings, extractJson } from './a
 export type { AgentRuntime } from './agents/roles.ts';
 export { PROMPT_VERSION } from './agents/prompts.ts';
 export { AuditLogger } from './logger.ts';
+export { computeFindingId, assignFindingIds, mergeFindingState } from './findings/id.ts';
+export { StateStore, loadProjectId } from './state/records.ts';
+export type { FileRecord, RunRecord, AnalysisEntry, RecordStage } from './state/records.ts';
+export { changedFiles, ScopeError } from './scope/diff.ts';
+export { renderMarkdownReport } from './report/markdown.ts';

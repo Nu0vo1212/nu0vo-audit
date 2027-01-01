@@ -22,6 +22,8 @@ export interface AgentRuntime {
   maxSteps: number;
   commandTimeoutMs: number;
   signal?: AbortSignal;
+  /** Optional project context (INFO.md), injected as data. */
+  repoContext?: string;
   onUsage?: (u: Usage) => void;
 }
 
@@ -145,7 +147,7 @@ export async function runScout(
 ): Promise<Finding[]> {
   const { provider, ref } = resolveProvider(rt, 'scout');
   const res = await runAgentLoop({
-    systemPrompt: scoutSystemPrompt(),
+    systemPrompt: scoutSystemPrompt(rt.repoContext),
     userContent: scoutUserContent(file, content),
     signal: rt.signal,
     deps: {
@@ -174,7 +176,7 @@ export async function runReviewer(
 ): Promise<Finding[]> {
   const { provider, ref } = resolveProvider(rt, 'reviewer');
   const res = await runAgentLoop({
-    systemPrompt: reviewerSystemPrompt(),
+    systemPrompt: reviewerSystemPrompt(rt.repoContext),
     userContent: reviewerUserContent(file, JSON.stringify(scoutFindings, null, 2), content),
     signal: rt.signal,
     deps: {

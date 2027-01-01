@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startAudit } from '../../core/src/audit.ts';
 import type { AuditRun } from '../../core/src/audit.ts';
-import type { AuditConfig, Finding, ModelRef, ProviderConfig, Role, Severity } from '../../core/src/types.ts';
+import type { AuditConfig, AuditScope, Finding, ModelRef, ProviderConfig, Role, Severity } from '../../core/src/types.ts';
 
 export interface McpRequest {
   jsonrpc: '2.0';
@@ -19,7 +19,7 @@ export interface McpResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
-const SERVER_INFO = { name: 'nu0vo-audit-mcp', version: '0.1.0' };
+const SERVER_INFO = { name: 'nu0vo-audit-mcp', version: '0.2.0' };
 const DEFAULT_PROTOCOL = '2024-11-05';
 
 const SKILL_PATH = path.resolve(fileURLToPath(new URL('../../../SKILL.md', import.meta.url)));
@@ -67,6 +67,19 @@ export const TOOL_LIST = [
         scrubEnv: { type: 'boolean' },
         cacheDir: { type: 'string' },
         logDir: { type: 'string' },
+        stateDir: { type: 'string' },
+        reportDir: { type: 'string' },
+        contextFile: { type: 'string', description: 'Project context file (relative to root, e.g. INFO.md) injected into prompts as data' },
+        resume: { type: 'boolean', description: 'Reuse per-file records from earlier runs when the file hash and models still match' },
+        scope: {
+          type: 'object',
+          description: 'Which files to audit: all (default), working (uncommitted changes), or ref (files that differ from a git ref such as origin/main)',
+          properties: {
+            mode: { type: 'string', enum: ['all', 'working', 'ref'] },
+            ref: { type: 'string' },
+          },
+          required: ['mode'],
+        },
         waitMs: { type: 'integer', description: 'Maximum milliseconds to wait before returning' },
       },
     },
@@ -131,10 +144,37 @@ export const TOOL_LIST = [
   },
   {
     name: 'get_report',
-    description: 'Get the full audit report including skipped files, approvals and token usage.',
+    description:
+      'Get the full audit report including skipped files, approvals and token usage. format "markdown" renders the report and writes it to the reports directory.',
     inputSchema: {
       type: 'object',
-      properties: { auditId: { type: 'string' } },
+      properties: {
+        auditId: { type: 'string' },
+        format: { type: 'string', enum: ['json', 'markdown'] },
+      },
+      required: ['auditId'],
+    },
+  },
+  {
+    name: 'revalidate',
+    description:
+      'Re-check existing findings with the reviewer role. Each finding gets a verdict: confirmed, false-positive, or fixed (the file changed and the issue is no longer reported).',
+    inputSchema: {
+      type: 'object',
+      properties: { auditId: { type: 'string' }, file: { type: 'string' } },
+      required: ['auditId'],
+    },
+  },
+  {
+    name: 'export_report',
+    description:
+      'Render the report and write it to the reports directory (<root>/.nu0vo/reports/). Returns the file path plus the markdown or JSON content.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        auditId: { type: 'string' },
+        format: { type: 'string', enum: ['markdown', 'json'] },
+      },
       required: ['auditId'],
     },
   },
@@ -171,6 +211,21 @@ function asStringArray(v: unknown): string[] | undefined {
   if (!Array.isArray(v)) return undefined;
   const out = v.filter((x): x is string => typeof x === 'string');
   return out.length > 0 ? out : undefined;
+}
+
+function asScope(v: unknown): AuditScope | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'object') throw new Error('scope must be an object');
+  const o = v as Record<string, unknown>;
+  const mode = asString(o.mode);
+  if (mode === 'all') return { mode: 'all' };
+  if (mode === 'working') return { mode: 'working' };
+  if (mode === 'ref') {
+    const ref = asString(o.ref);
+    if (!ref) throw new Error('scope.ref is required when scope.mode is "ref"');
+    return { mode: 'ref', ref };
+  }
+  throw new Error('scope.mode must be one of: all, working, ref');
 }
 
 export class McpServer {
@@ -260,6 +315,12 @@ export class McpServer {
     try {
       switch (name) {
         case 'start_audit': {
+          let scope: AuditScope | undefined;
+          try {
+            scope = asScope(args.scope);
+          } catch (e) {
+            return this.textResult({ ok: false, error: (e as Error).message }, true);
+          }
           const config: AuditConfig = {
             projectRoot: asString(args.root) ?? process.cwd(),
             providers: args.providers as Record<string, ProviderConfig> | undefined,
@@ -274,6 +335,11 @@ export class McpServer {
             scrubEnv: typeof args.scrubEnv === 'boolean' ? args.scrubEnv : undefined,
             cacheDir: asString(args.cacheDir),
             logDir: asString(args.logDir),
+            stateDir: asString(args.stateDir),
+            reportDir: asString(args.reportDir),
+            contextFile: asString(args.contextFile),
+            resume: typeof args.resume === 'boolean' ? args.resume : undefined,
+            scope,
             include: asStringArray(args.include),
             exclude: asStringArray(args.exclude),
           };
@@ -336,7 +402,24 @@ export class McpServer {
 
         case 'get_report': {
           const run = this.resolveAudit(args.auditId);
+          const format = asString(args.format) ?? 'json';
+          if (format === 'markdown') return this.textResult(run.exportMarkdown());
+          if (format !== 'json') return this.textResult({ error: 'format must be json or markdown' }, true);
           return this.textResult(run.buildReport());
+        }
+
+        case 'revalidate': {
+          const run = this.resolveAudit(args.auditId);
+          const res = await run.revalidate({ file: asString(args.file) });
+          return this.textResult(res);
+        }
+
+        case 'export_report': {
+          const run = this.resolveAudit(args.auditId);
+          const format = asString(args.format) ?? 'markdown';
+          if (format === 'json') return this.textResult(run.exportJson());
+          if (format === 'markdown') return this.textResult(run.exportMarkdown());
+          return this.textResult({ error: 'format must be markdown or json' }, true);
         }
 
         case 'revert': {

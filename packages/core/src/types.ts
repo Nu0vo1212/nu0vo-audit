@@ -90,6 +90,8 @@ export interface ProviderConfig {
 
 // ---------- Findings ----------
 
+export type FindingVerdict = 'confirmed' | 'false-positive' | 'fixed';
+
 export interface Finding {
   id: string;
   file: string;
@@ -104,7 +106,18 @@ export interface Finding {
   role: Role;
   reviewedBy?: string;
   status: 'open' | 'fix-proposed' | 'fix-applied' | 'fix-rejected';
+  /** File hash at the time the finding was first recorded. */
+  fileHash?: string;
+  /** Set by revalidate(). */
+  verdict?: FindingVerdict;
+  revalidatedAt?: number;
 }
+
+/** Which files an audit should cover. */
+export type AuditScope =
+  | { mode: 'all' }
+  | { mode: 'working' }
+  | { mode: 'ref'; ref: string };
 
 export interface SkipEntry {
   file: string;
@@ -210,6 +223,18 @@ export interface AuditConfig {
   commandTimeoutMs?: number;
   maxFixFindings?: number;
   maxFileBytes?: number;
+  /** Which files to audit. Defaults to the whole project. */
+  scope?: AuditScope;
+  /** Reuse per-file records from earlier runs when the file hash and model still match. */
+  resume?: boolean;
+  /** Optional context file (relative to projectRoot) injected into prompts as data. */
+  contextFile?: string;
+  /** Stable project id. Defaults to the id stored in <root>/.nu0vo/project.json. */
+  projectId?: string;
+  /** Directory holding per-file records and run records. Defaults to <root>/.nu0vo. */
+  stateDir?: string;
+  /** Directory markdown reports are written to. Defaults to <root>/.nu0vo/reports. */
+  reportDir?: string;
 }
 
 export interface AuditStatus {
@@ -235,11 +260,18 @@ export interface AuditStatus {
     binary: number;
     tooLarge: number;
   };
+  verdicts: {
+    confirmed: number;
+    falsePositive: number;
+    fixed: number;
+  };
 }
 
 export interface AuditReport {
   auditId: string;
+  projectId: string;
   root: string;
+  scope: AuditScope;
   startedAt: number;
   finishedAt?: number;
   state: AuditState;
@@ -255,5 +287,7 @@ export interface AuditReport {
   }[];
   tokens: { input: number; output: number; cachedInput: number };
   budget: { limit: number; used: number; exhausted: boolean };
+  /** Number of files reused from earlier per-file records (resume mode). */
+  resumed: number;
   error?: string;
 }
