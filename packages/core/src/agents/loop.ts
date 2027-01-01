@@ -137,6 +137,62 @@ export async function runAgentLoop(opts: {
   }
 
   if (!finished) {
+    // the model spent its whole step budget on tool calls: ask once for the
+    // final answer with no tools attached instead of dropping the file
+    deps.logger.log('loop_finalize', {
+      agentId: deps.toolContext.agentId,
+      role: deps.toolContext.role,
+      model: deps.model,
+      steps,
+    });
+    const release = await deps.semaphore.acquire();
+    let resp: ModelResponse;
+    try {
+      resp = await deps.backoff.run(
+        () =>
+          deps.provider.chat({
+            model: deps.model,
+            messages: [
+              ...messages,
+              {
+                role: 'user',
+                content: 'STEP LIMIT REACHED. Do not call any more tools. Reply now with your final answer only.',
+              },
+            ],
+            promptCacheKey: deps.promptCacheKey,
+            signal: opts.signal,
+          }),
+        undefined,
+        opts.signal,
+      );
+    } finally {
+      release();
+    }
+    steps++;
+    total.input += resp.usage.input ?? 0;
+    total.output += resp.usage.output ?? 0;
+    total.cachedInput = (total.cachedInput ?? 0) + (resp.usage.cachedInput ?? 0);
+    deps.budget.commit(resp.usage);
+    deps.onUsage?.(resp.usage);
+    deps.logger.log('model_call', {
+      agentId: deps.toolContext.agentId,
+      role: deps.toolContext.role,
+      model: deps.model,
+      step: steps - 1,
+      usage: resp.usage,
+      toolCalls: resp.toolCalls.map((t) => t.name),
+      finalize: true,
+    });
+    if (resp.finishReason === 'length') {
+      throw new Error(`model output truncated (finishReason=length) at step ${steps - 1}`);
+    }
+    if (resp.content.trim().length > 0) {
+      finalText = resp.content;
+      finished = true;
+    }
+  }
+
+  if (!finished) {
     throw new Error(`agent stopped after ${steps} step(s) without a final answer`);
   }
 

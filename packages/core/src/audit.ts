@@ -661,6 +661,10 @@ export class AuditRun {
   }
 
   private addSkipped(entry: SkipEntry): void {
+    // a file that already has a result (resumed from a previous run) must not
+    // also land in the skipped list for a later-stage error or budget stop,
+    // or covered + skipped would exceed the number of files enumerated
+    if ((entry.reason === 'error' || entry.reason === 'budget') && this.covered.includes(entry.file)) return;
     const k = `${entry.file}|${entry.reason}|${entry.detail ?? ''}`;
     if (this.skippedKeys.has(k)) return;
     this.skippedKeys.add(k);
@@ -1094,6 +1098,13 @@ export class AuditRun {
   private routeProposal(finding: Finding, p: WriteProposal): ProposalGateResult {
     const size = diffSize(p.diff, p.newContent);
     if (this.userDecisionLines <= 0 || size.lines <= this.userDecisionLines) return { route: 'approval' };
+    const existing = this.pendingDecisionFor(finding.id);
+    if (existing) {
+      return {
+        route: 'handled',
+        message: `DEFERRED TO USER: this change touches ${size.lines} lines (+${size.added}/-${size.removed}), above the ${this.userDecisionLines}-line gate. It is already recorded as decision ${existing.id} and still waiting for the project owner. Do not submit it again; finish with a short summary.`,
+      };
+    }
     const dec = this.recordDecision(finding, p, size);
     this.logger.log('user_decision_requested', {
       decisionId: dec.id,
@@ -1108,12 +1119,19 @@ export class AuditRun {
     };
   }
 
+  /** A decision for this finding that the project owner has not answered yet. */
+  private pendingDecisionFor(findingId: string): DecisionRequest | undefined {
+    return this.decisions.find((d) => d.findingId === findingId && d.status === 'pending');
+  }
+
   private recordDecision(
     finding: Finding,
     p: WriteProposal,
     size: DecisionRequest['changeSize'],
     trigger: 'size' | 'revised' | 'escalated' = 'size',
   ): DecisionRequest {
+    const already = this.pendingDecisionFor(finding.id);
+    if (already) return already;
     const dec: DecisionRequest = {
       id: `dec_${crypto.randomBytes(6).toString('hex')}`,
       auditId: this.id,
@@ -1275,6 +1293,13 @@ export class AuditRun {
   private async routeUserNoteProposal(finding: Finding, p: WriteProposal, note: string): Promise<ProposalGateResult> {
     const size = diffSize(p.diff, p.newContent);
     if (this.userDecisionLines > 0 && size.lines > this.userDecisionLines) {
+      const existing = this.pendingDecisionFor(finding.id);
+      if (existing) {
+        return {
+          route: 'handled',
+          message: `DEFERRED TO USER AGAIN: the revised change still touches ${size.lines} lines (+${size.added}/-${size.removed}); decision ${existing.id} is still pending. Do not submit it again; finish with a short summary.`,
+        };
+      }
       const dec = this.recordDecision(finding, p, size, 'revised');
       this.logger.log('user_decision_requested', {
         decisionId: dec.id,

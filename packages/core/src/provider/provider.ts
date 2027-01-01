@@ -7,6 +7,14 @@ export class RateLimitError extends Error {
   }
 }
 
+/** Transport-level failure (DNS, connection reset, socket hang up). */
+export class NetworkError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NetworkError';
+  }
+}
+
 export class ProviderError extends Error {
   status?: number;
   constructor(message: string, status?: number) {

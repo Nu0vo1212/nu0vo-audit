@@ -264,7 +264,9 @@ export async function runFixer(
       model: ref.model,
       tools: extra?.window
         ? [...rt.tools.filter((t) => t.name !== 'request_write_file'), PATCH_TOOL_SCHEMA]
-        : rt.tools,
+        : rt.tools.some((t) => t.name === 'request_patch_file')
+          ? rt.tools
+          : [...rt.tools, PATCH_TOOL_SCHEMA],
       promptCacheKey: extra?.window ? `nu0vo:fixer-window:${PROMPT_VERSION}` : `nu0vo:fixer:${PROMPT_VERSION}`,
       budget: rt.budget,
       semaphore: rt.semaphore,

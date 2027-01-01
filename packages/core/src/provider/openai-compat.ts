@@ -1,5 +1,5 @@
 import type { ChatMessage, ModelRequest, ModelResponse, Provider, ProviderConfig, ToolCall } from '../types.ts';
-import { ProviderError, RateLimitError, parseRetryAfter } from './provider.ts';
+import { NetworkError, ProviderError, RateLimitError, parseRetryAfter } from './provider.ts';
 
 function toOpenAIMessages(messages: ChatMessage[]): unknown[] {
   return messages.map((m) => {
@@ -44,16 +44,22 @@ export function createOpenAICompatProvider(name: string, cfg: ProviderConfig): P
       if (typeof req.temperature === 'number') body.temperature = req.temperature;
       if (typeof req.maxTokens === 'number') body.max_tokens = req.maxTokens;
 
-      const res = await fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
-          ...(cfg.defaultHeaders ?? {}),
-        },
-        body: JSON.stringify(body),
-        signal: req.signal,
-      });
+      let res: Response;
+      try {
+        res = await fetch(`${baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+            ...(cfg.defaultHeaders ?? {}),
+          },
+          body: JSON.stringify(body),
+          signal: req.signal,
+        });
+      } catch (e) {
+        if ((e as Error)?.name === 'AbortError') throw e;
+        throw new NetworkError(`openai-compat transport error: ${(e as Error)?.message ?? String(e)}`);
+      }
 
       if (res.status === 429 || res.status === 503) {
         throw new RateLimitError(
@@ -66,7 +72,13 @@ export function createOpenAICompatProvider(name: string, cfg: ProviderConfig): P
         throw new ProviderError(`openai-compat error ${res.status}: ${text.slice(0, 500)}`, res.status);
       }
 
-      const data = (await res.json()) as any;
+      let data: any;
+      try {
+        data = await res.json();
+      } catch (e) {
+        if ((e as Error)?.name === 'AbortError') throw e;
+        throw new NetworkError(`openai-compat response read failed: ${(e as Error)?.message ?? String(e)}`);
+      }
       const choice = data.choices?.[0];
       if (!choice) {
         // a 200 with an error envelope or an empty choices array is a provider failure

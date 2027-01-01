@@ -1,4 +1,4 @@
-import { RateLimitError } from '../provider/provider.ts';
+import { NetworkError, RateLimitError } from '../provider/provider.ts';
 
 export interface BackoffOptions {
   maxRetries?: number;
@@ -49,9 +49,11 @@ export class Backoff {
       try {
         return await fn();
       } catch (err) {
-        if (!(err instanceof RateLimitError) || attempt >= this.maxRetries) throw err;
+        const retryable = err instanceof RateLimitError || err instanceof NetworkError;
+        if (!retryable || attempt >= this.maxRetries) throw err;
         if (signal?.aborted) throw new Error('aborted');
-        const base = err.retryAfterMs ?? this.baseMs * Math.pow(2, attempt);
+        const base =
+          err instanceof RateLimitError ? (err.retryAfterMs ?? this.baseMs * Math.pow(2, attempt)) : this.baseMs * Math.pow(2, attempt);
         const jitter = Math.floor(Math.random() * 100);
         const waitMs = Math.min(this.maxMs, Math.max(0, base) + jitter);
         onRetry?.(attempt, err, waitMs);
