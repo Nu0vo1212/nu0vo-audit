@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1 — 2027-01-01
+
+Documentation release: the code is identical to 0.1.0, the published README and metadata are not.
+
+- README and the docs site lead with `npm install -g nu0vo-audit` and `npm install nu0vo-audit`, noting that 0.1.0 is already on npm; local tarball install moved to a fallback note.
+- Chinese copy across README, SKILL.md, docs/TESTING.md and docs/index.html uses spaces instead of Chinese commas and periods (code blocks and inline code untouched).
+- Protocol badge and docs hero line mention HTTP/SSE alongside stdio.
+
 ## 0.1.0 — 2026-12-30
 
 First release. Licensed under Apache-2.0.
