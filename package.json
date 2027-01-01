@@ -1,0 +1,65 @@
+{
+  "name": "nu0vo-audit",
+  "version": "0.1.0",
+  "description": "Nu0vo Security Audit — Sub-agents audit. Your main agent approves.",
+  "license": "MIT",
+  "type": "module",
+  "author": "Nu0vo",
+  "keywords": [
+    "security",
+    "audit",
+    "mcp",
+    "llm",
+    "agents",
+    "subagents",
+    "code-review"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Nu0vo1212/nu0vo-audit.git"
+  },
+  "homepage": "https://github.com/Nu0vo1212/nu0vo-audit#readme",
+  "bugs": {
+    "url": "https://github.com/Nu0vo1212/nu0vo-audit/issues"
+  },
+  "main": "./dist/core/src/index.js",
+  "types": "./dist/core/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/core/src/index.d.ts",
+      "default": "./dist/core/src/index.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp/src/server.d.ts",
+      "default": "./dist/mcp/src/server.js"
+    }
+  },
+  "bin": {
+    "nu0vo-audit-mcp": "./dist/mcp/src/index.js"
+  },
+  "files": [
+    "dist",
+    "packages",
+    "SKILL.md",
+    "README.md",
+    "LICENSE",
+    "icon-512.png",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "docs"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "node --test",
+    "typecheck": "tsc --noEmit",
+    "mcp": "node packages/mcp/src/index.ts"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}

@@ -1,0 +1,354 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  ApprovalDecision,
+  Role,
+  RunCommandPayload,
+  ToolSchema,
+  WriteFilePayload,
+} from '../types.ts';
+import { resolveInRoot, toPosix } from '../sandbox/path.ts';
+import { globMatch, isDenied, redact } from '../sandbox/redact.ts';
+import { fileHash } from '../approval/hash.ts';
+import { unifiedDiff } from '../diff.ts';
+import type { ApprovalQueue } from '../approval/queue.ts';
+import type { AuditLogger } from '../logger.ts';
+
+export interface ToolContext {
+  root: string;
+  auditId: string;
+  agentId: string;
+  role: Role;
+  queue: ApprovalQueue;
+  logger: AuditLogger;
+  findingId?: string;
+  commandTimeoutMs: number;
+  /** File this agent is fixing (fixer only). */
+  targetFile?: string;
+  /** Hash of targetFile content the fixer is working from; updated by read_file. */
+  expectedFileHash?: string;
+}
+
+function normalizeRel(input: string): string {
+  let p = input.replace(/\\/g, '/').trim();
+  while (p.startsWith('./')) p = p.slice(2);
+  return p;
+}
+
+const SKIP_DIRS = new Set(['node_modules', '.git', '.nu0vo', 'dist', 'build', 'coverage', '.next', '.venv', 'venv', '__pycache__']);
+
+export const TOOL_SCHEMAS: ToolSchema[] = [
+  {
+    name: 'read_file',
+    description:
+      'Read a text file inside the project directory. Optionally slice by 1-based line numbers. Protected files (.env, private keys) are refused.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Path relative to the project root' },
+        start: { type: 'integer', description: 'First line (1-based, inclusive)' },
+        end: { type: 'integer', description: 'Last line (1-based, inclusive)' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'search',
+    description: 'Search text inside the project directory. Returns "file:line: text" matches.',
+    parameters: {
+      type: 'object',
+      properties: {
+        pattern: { type: 'string', description: 'Regular expression or literal text' },
+        glob: { type: 'string', description: 'Optional glob filter, e.g. **/*.ts' },
+        path: { type: 'string', description: 'Optional subdirectory to search' },
+        maxResults: { type: 'integer', description: 'Maximum number of matches (default 50)' },
+      },
+      required: ['pattern'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'request_write_file',
+    description:
+      'Submit a file write request. The write is NOT applied until the main agent approves. Blocks until a decision is made.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Path relative to the project root' },
+        newContent: { type: 'string', description: 'Complete new file content' },
+        reason: { type: 'string', description: 'Why this change is needed (reference only)' },
+      },
+      required: ['path', 'newContent'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'request_run_command',
+    description:
+      'Submit a PowerShell 7 command request. The command is NOT executed until the main agent approves. Blocks until a decision is made.',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'Complete PowerShell 7 command text' },
+        cwd: { type: 'string', description: 'Working directory relative to project root (default .)' },
+        reason: { type: 'string', description: 'Why this command is needed (reference only)' },
+        timeoutMs: { type: 'integer', description: 'Timeout in ms (default from config)' },
+      },
+      required: ['command'],
+      additionalProperties: false,
+    },
+  },
+];
+
+function truncate(s: string, max = 8000): string {
+  if (s.length <= max) return s;
+  return s.slice(0, max) + `\n...[truncated ${s.length - max} chars]`;
+}
+
+function formatDecision(d: ApprovalDecision): string {
+  if (d.status === 'approved') {
+    const a = d.applied;
+    if (a && (a.stdout !== undefined || a.stderr !== undefined || a.exitCode !== undefined)) {
+      return `APPROVED and executed (exit ${a.exitCode ?? 'null'}).\nSTDOUT:\n${truncate(a.stdout ?? '')}\nSTDERR:\n${truncate(a.stderr ?? '')}`;
+    }
+    return `APPROVED and applied: ${d.message}`;
+  }
+  if (d.status === 'rejected') return `REJECTED: ${d.message}`;
+  if (d.status === 'expired') return `EXPIRED (treated as rejected): ${d.message}`;
+  if (d.status === 'stale') {
+    return `STALE: ${d.message}. Re-read the file and submit a new request if the change is still needed.`;
+  }
+  return `UNKNOWN decision: ${d.status}`;
+}
+
+async function readFileTool(args: Record<string, unknown>, ctx: ToolContext): Promise<string> {
+  const rel = normalizeRel(String(args.path ?? ''));
+  if (!rel) return 'ERROR: empty path';
+  if (isDenied(rel, ctx.root)) {
+    ctx.logger.log('tool_denied', { tool: 'read_file', path: rel, reason: 'protected' });
+    return `ERROR: access denied for protected file: ${rel}`;
+  }
+  let abs: string;
+  try {
+    abs = resolveInRoot(ctx.root, rel);
+  } catch (e) {
+    ctx.logger.log('tool_denied', { tool: 'read_file', path: rel, reason: 'escape' });
+    return `ERROR: ${(e as Error).message}`;
+  }
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(abs);
+  } catch {
+    return `ERROR: file not found: ${rel}`;
+  }
+  if (stat.isDirectory()) return `ERROR: not a file: ${rel}`;
+
+  let text: string;
+  try {
+    text = fs.readFileSync(abs, 'utf8');
+  } catch (e) {
+    return `ERROR: ${(e as Error).message}`;
+  }
+  const red = redact(text);
+  if (red.hits.length > 0) ctx.logger.log('redaction', { tool: 'read_file', path: rel, hits: red.hits });
+
+  const lines = red.text.split(/\r?\n/);
+  const start = Math.max(1, Number(args.start ?? 1) || 1);
+  const end = Math.min(lines.length, Number(args.end ?? lines.length) || lines.length);
+  const out: string[] = [];
+  for (let i = start; i <= end; i++) out.push(`${i}: ${lines[i - 1]}`);
+  ctx.logger.log('file_read', { path: rel, agentId: ctx.agentId, lines: out.length });
+  if (ctx.targetFile === rel) {
+    ctx.expectedFileHash = fileHash(abs) ?? '';
+  }
+  return out.join('\n');
+}
+
+function walkFiles(baseAbs: string): string[] {
+  const out: string[] = [];
+  const stack: string[] = [baseAbs];
+  while (stack.length > 0) {
+    const dir = stack.pop() as string;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (!SKIP_DIRS.has(e.name)) stack.push(full);
+      } else if (e.isFile()) {
+        out.push(full);
+      }
+    }
+  }
+  return out;
+}
+
+async function searchTool(args: Record<string, unknown>, ctx: ToolContext): Promise<string> {
+  const pattern = String(args.pattern ?? '');
+  if (!pattern) return 'ERROR: empty pattern';
+
+  let baseAbs = ctx.root;
+  if (args.path) {
+    const relBase = normalizeRel(String(args.path));
+    try {
+      baseAbs = resolveInRoot(ctx.root, relBase);
+    } catch (e) {
+      ctx.logger.log('tool_denied', { tool: 'search', path: relBase, reason: 'escape' });
+      return `ERROR: ${(e as Error).message}`;
+    }
+  }
+
+  let re: RegExp;
+  try {
+    re = new RegExp(pattern);
+  } catch {
+    re = new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  }
+
+  const glob = args.glob ? String(args.glob) : null;
+  const maxResults = Math.max(1, Number(args.maxResults ?? 50) || 50);
+  const files = walkFiles(baseAbs);
+  const results: string[] = [];
+
+  for (const abs of files) {
+    if (results.length >= maxResults) break;
+    const rel = toPosix(path.relative(ctx.root, abs));
+    if (isDenied(rel, ctx.root)) continue;
+    if (glob && !globMatch(glob, rel) && !globMatch(glob, path.basename(rel))) continue;
+
+    let buf: Buffer;
+    try {
+      buf = fs.readFileSync(abs);
+    } catch {
+      continue;
+    }
+    if (buf.length > 1024 * 1024) continue;
+    if (buf.subarray(0, 4096).includes(0)) continue;
+
+    const red = redact(buf.toString('utf8'));
+    const lines = red.text.split(/\r?\n/);
+    for (let i = 0; i < lines.length && results.length < maxResults; i++) {
+      re.lastIndex = 0;
+      if (re.test(lines[i])) {
+        results.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 300)}`);
+      }
+    }
+  }
+
+  ctx.logger.log('search', { pattern, agentId: ctx.agentId, results: results.length });
+  return results.length > 0 ? results.join('\n') : '(no matches)';
+}
+
+async function requestWriteTool(args: Record<string, unknown>, ctx: ToolContext): Promise<string> {
+  const rel = normalizeRel(String(args.path ?? ''));
+  if (!rel) return 'ERROR: empty path';
+  if (isDenied(rel, ctx.root)) {
+    ctx.logger.log('tool_denied', { tool: 'request_write_file', path: rel, reason: 'protected' });
+    return `ERROR: access denied for protected file: ${rel}`;
+  }
+
+  let abs: string;
+  try {
+    abs = resolveInRoot(ctx.root, rel);
+  } catch (e) {
+    ctx.logger.log('tool_denied', { tool: 'request_write_file', path: rel, reason: 'escape' });
+    return `ERROR: ${(e as Error).message}`;
+  }
+
+  const newContent = String(args.newContent ?? '');
+  let oldContent: string | null = null;
+  try {
+    oldContent = fs.readFileSync(abs, 'utf8');
+  } catch {
+    oldContent = null;
+  }
+  const baseFileHash = fileHash(abs) ?? '';
+
+  // A fixer must base its change on the current file content. If the file
+  // changed after the fixer read it, refuse and ask it to re-read.
+  if (ctx.expectedFileHash !== undefined && ctx.targetFile === rel && baseFileHash !== ctx.expectedFileHash) {
+    return `ERROR: ${rel} changed since it was read; re-read the file and submit a new request based on the current content.`;
+  }
+  const diff = unifiedDiff(oldContent, newContent, rel, rel);
+
+  const payload: WriteFilePayload = {
+    kind: 'write_file',
+    path: rel,
+    diff,
+    oldContent,
+    newContent,
+    baseFileHash,
+  };
+
+  const { decision } = await ctx.queue.submit({
+    kind: 'write_file',
+    agentId: ctx.agentId,
+    role: ctx.role,
+    findingId: ctx.findingId,
+    payload,
+    reason: args.reason ? String(args.reason) : undefined,
+  });
+
+  const d = await decision;
+  return formatDecision(d);
+}
+
+async function requestRunTool(args: Record<string, unknown>, ctx: ToolContext): Promise<string> {
+  const command = String(args.command ?? '');
+  if (!command.trim()) return 'ERROR: empty command';
+
+  let cwdRel = normalizeRel(String(args.cwd ?? '.'));
+  if (!cwdRel) cwdRel = '.';
+
+  try {
+    resolveInRoot(ctx.root, cwdRel);
+  } catch (e) {
+    ctx.logger.log('tool_denied', { tool: 'request_run_command', cwd: cwdRel, reason: 'escape' });
+    return `ERROR: ${(e as Error).message}`;
+  }
+
+  const timeoutMs = Number(args.timeoutMs ?? ctx.commandTimeoutMs) || ctx.commandTimeoutMs;
+  const payload: RunCommandPayload = {
+    kind: 'run_command',
+    cwd: cwdRel,
+    command,
+    timeoutMs,
+    shell: 'pwsh',
+  };
+
+  const { decision } = await ctx.queue.submit({
+    kind: 'run_command',
+    agentId: ctx.agentId,
+    role: ctx.role,
+    findingId: ctx.findingId,
+    payload,
+    reason: args.reason ? String(args.reason) : undefined,
+  });
+
+  const d = await decision;
+  return formatDecision(d);
+}
+
+export async function executeTool(
+  name: string,
+  args: Record<string, unknown>,
+  ctx: ToolContext,
+): Promise<string> {
+  switch (name) {
+    case 'read_file':
+      return readFileTool(args, ctx);
+    case 'search':
+      return searchTool(args, ctx);
+    case 'request_write_file':
+      return requestWriteTool(args, ctx);
+    case 'request_run_command':
+      return requestRunTool(args, ctx);
+    default:
+      return `ERROR: unknown tool: ${name}`;
+  }
+}

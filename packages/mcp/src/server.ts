@@ -1,0 +1,378 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { startAudit } from '../../core/src/audit.ts';
+import type { AuditRun } from '../../core/src/audit.ts';
+import type { AuditConfig, Finding, ModelRef, ProviderConfig, Role, Severity } from '../../core/src/types.ts';
+
+export interface McpRequest {
+  jsonrpc: '2.0';
+  id?: string | number | null;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+export interface McpResponse {
+  jsonrpc: '2.0';
+  id: string | number | null;
+  result?: unknown;
+  error?: { code: number; message: string; data?: unknown };
+}
+
+const SERVER_INFO = { name: 'nu0vo-audit-mcp', version: '0.1.0' };
+const DEFAULT_PROTOCOL = '2024-11-05';
+
+const SKILL_PATH = path.resolve(fileURLToPath(new URL('../../../SKILL.md', import.meta.url)));
+
+export const TOOL_LIST = [
+  {
+    name: 'start_audit',
+    description:
+      'Start a Nu0vo Security Audit. Sub-agents scan, review and propose fixes; the main agent approves writes and commands. Returns an auditId immediately (or waits up to waitMs).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        root: { type: 'string', description: 'Project root to audit (default: current working directory)' },
+        include: { type: 'array', items: { type: 'string' } },
+        exclude: { type: 'array', items: { type: 'string' } },
+        models: {
+          type: 'object',
+          properties: {
+            scout: { type: 'object', properties: { provider: { type: 'string' }, model: { type: 'string' } }, required: ['provider', 'model'] },
+            reviewer: { type: 'object', properties: { provider: { type: 'string' }, model: { type: 'string' } }, required: ['provider', 'model'] },
+            fixer: { type: 'object', properties: { provider: { type: 'string' }, model: { type: 'string' } }, required: ['provider', 'model'] },
+          },
+        },
+        providers: {
+          type: 'object',
+          additionalProperties: {
+            type: 'object',
+            properties: {
+              type: { type: 'string', enum: ['openai-compat', 'anthropic', 'fake'] },
+              baseUrl: { type: 'string' },
+              apiKey: { type: 'string' },
+              apiKeyEnv: { type: 'string' },
+              script: { type: 'object' },
+            },
+            required: ['type'],
+          },
+        },
+        concurrency: { type: 'integer' },
+        tokenBudget: { type: 'integer' },
+        approvalTimeoutMs: { type: 'integer' },
+        maxStepsPerAgent: { type: 'integer' },
+        maxFixFindings: { type: 'integer' },
+        commandTimeoutMs: { type: 'integer' },
+        maxFileBytes: { type: 'integer' },
+        scrubEnv: { type: 'boolean' },
+        cacheDir: { type: 'string' },
+        logDir: { type: 'string' },
+        waitMs: { type: 'integer', description: 'Maximum milliseconds to wait before returning' },
+      },
+    },
+  },
+  {
+    name: 'get_status',
+    description: 'Get audit state, progress, token usage, budget and pending approval ids.',
+    inputSchema: {
+      type: 'object',
+      properties: { auditId: { type: 'string' } },
+      required: ['auditId'],
+    },
+  },
+  {
+    name: 'get_findings',
+    description: 'Get findings, plus the list of files that were skipped (budget/cache/ignored/binary/error).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        auditId: { type: 'string' },
+        severity: { type: 'array', items: { type: 'string', enum: ['critical', 'high', 'medium', 'low', 'info'] } },
+        file: { type: 'string' },
+        status: { type: 'string', enum: ['open', 'fix-proposed', 'fix-applied', 'fix-rejected'] },
+      },
+      required: ['auditId'],
+    },
+  },
+  {
+    name: 'list_pending',
+    description:
+      'List pending approval requests with the COMPLETE diff or COMPLETE command text. Judge by this payload, not by the reason field.',
+    inputSchema: {
+      type: 'object',
+      properties: { auditId: { type: 'string' } },
+    },
+  },
+  {
+    name: 'approve',
+    description:
+      'Approve a pending request. contentHash must be the exact value from list_pending. If the target file changed after the request, approval is invalidated (stale).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        requestId: { type: 'string' },
+        contentHash: { type: 'string' },
+        note: { type: 'string' },
+      },
+      required: ['requestId', 'contentHash'],
+    },
+  },
+  {
+    name: 'reject',
+    description: 'Reject a pending request. The sub-agent receives the rejection reason.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        requestId: { type: 'string' },
+        reason: { type: 'string' },
+      },
+      required: ['requestId'],
+    },
+  },
+  {
+    name: 'get_report',
+    description: 'Get the full audit report including skipped files, approvals and token usage.',
+    inputSchema: {
+      type: 'object',
+      properties: { auditId: { type: 'string' } },
+      required: ['auditId'],
+    },
+  },
+  {
+    name: 'revert',
+    description: 'Revert an applied file modification. Fails with conflict if the file changed after it was applied.',
+    inputSchema: {
+      type: 'object',
+      properties: { approvalId: { type: 'string' } },
+      required: ['approvalId'],
+    },
+  },
+  {
+    name: 'cancel_audit',
+    description: 'Cancel a running audit: aborts in-flight model calls, rejects pending approvals, marks the audit cancelled.',
+    inputSchema: {
+      type: 'object',
+      properties: { auditId: { type: 'string' } },
+      required: ['auditId'],
+    },
+  },
+  {
+    name: 'get_skill',
+    description: 'Return the SKILL.md instructions for the main model.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+];
+
+function asString(v: unknown): string | undefined {
+  return typeof v === 'string' && v.length > 0 ? v : undefined;
+}
+
+function asStringArray(v: unknown): string[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out = v.filter((x): x is string => typeof x === 'string');
+  return out.length > 0 ? out : undefined;
+}
+
+export class McpServer {
+  private audits = new Map<string, AuditRun>();
+  private protocolVersion = DEFAULT_PROTOCOL;
+
+  async handle(msg: McpRequest): Promise<McpResponse | null> {
+    if (!msg || typeof msg.method !== 'string') {
+      return { jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32600, message: 'invalid request' } };
+    }
+
+    if (msg.method.startsWith('notifications/')) return null;
+
+    const id = msg.id ?? null;
+
+    try {
+      switch (msg.method) {
+        case 'initialize': {
+          const requested = asString(msg.params?.protocolVersion);
+          this.protocolVersion = requested ?? DEFAULT_PROTOCOL;
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              protocolVersion: this.protocolVersion,
+              capabilities: { tools: {} },
+              serverInfo: SERVER_INFO,
+            },
+          };
+        }
+        case 'ping':
+          return { jsonrpc: '2.0', id, result: {} };
+        case 'tools/list':
+          return { jsonrpc: '2.0', id, result: { tools: TOOL_LIST } };
+        case 'tools/call': {
+          const name = asString(msg.params?.name);
+          const args = (msg.params?.arguments as Record<string, unknown> | undefined) ?? {};
+          if (!name) {
+            return { jsonrpc: '2.0', id, error: { code: -32602, message: 'missing tool name' } };
+          }
+          return { jsonrpc: '2.0', id, result: await this.callTool(name, args) };
+        }
+        default:
+          return { jsonrpc: '2.0', id, error: { code: -32601, message: `method not found: ${msg.method}` } };
+      }
+    } catch (e) {
+      process.stderr.write(`[nu0vo-audit-mcp] internal error: ${(e as Error)?.message ?? String(e)}\n`);
+      return { jsonrpc: '2.0', id, error: { code: -32603, message: 'internal error' } };
+    }
+  }
+
+  private resolveAudit(auditId: unknown): AuditRun {
+    const id = asString(auditId);
+    if (id) {
+      const run = this.audits.get(id);
+      if (!run) throw new Error(`unknown auditId: ${id}`);
+      return run;
+    }
+    if (this.audits.size === 1) {
+      return [...this.audits.values()][0];
+    }
+    throw new Error('auditId is required');
+  }
+
+  private findAuditByRequest(requestId: string): AuditRun | undefined {
+    for (const run of this.audits.values()) {
+      if (run.queue.get(requestId)) return run;
+    }
+    return undefined;
+  }
+
+  private findAuditByApproval(approvalId: string): AuditRun | undefined {
+    for (const run of this.audits.values()) {
+      if (run.queue.get(approvalId) || run.applier.records.has(approvalId)) return run;
+    }
+    return undefined;
+  }
+
+  private textResult(value: unknown, isError = false) {
+    return {
+      content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }],
+      ...(isError ? { isError: true } : {}),
+    };
+  }
+
+  private async callTool(name: string, args: Record<string, unknown>) {
+    try {
+      switch (name) {
+        case 'start_audit': {
+          const config: AuditConfig = {
+            projectRoot: asString(args.root) ?? process.cwd(),
+            providers: args.providers as Record<string, ProviderConfig> | undefined,
+            models: args.models as Partial<Record<Role, ModelRef>> | undefined,
+            concurrency: typeof args.concurrency === 'number' ? args.concurrency : undefined,
+            tokenBudget: typeof args.tokenBudget === 'number' ? args.tokenBudget : undefined,
+            approvalTimeoutMs: typeof args.approvalTimeoutMs === 'number' ? args.approvalTimeoutMs : undefined,
+            maxStepsPerAgent: typeof args.maxStepsPerAgent === 'number' ? args.maxStepsPerAgent : undefined,
+            maxFixFindings: typeof args.maxFixFindings === 'number' ? args.maxFixFindings : undefined,
+            commandTimeoutMs: typeof args.commandTimeoutMs === 'number' ? args.commandTimeoutMs : undefined,
+            maxFileBytes: typeof args.maxFileBytes === 'number' ? args.maxFileBytes : undefined,
+            scrubEnv: typeof args.scrubEnv === 'boolean' ? args.scrubEnv : undefined,
+            cacheDir: asString(args.cacheDir),
+            logDir: asString(args.logDir),
+            include: asStringArray(args.include),
+            exclude: asStringArray(args.exclude),
+          };
+          const run = startAudit(config);
+          this.audits.set(run.id, run);
+          const waitMs = typeof args.waitMs === 'number' ? args.waitMs : 0;
+          if (waitMs > 0) {
+            await Promise.race([
+              run.done.then(() => undefined),
+              new Promise<void>((resolve) => setTimeout(resolve, waitMs)),
+            ]);
+          }
+          return this.textResult({ auditId: run.id, state: run.currentState, status: run.snapshot() });
+        }
+
+        case 'get_status': {
+          const run = this.resolveAudit(args.auditId);
+          return this.textResult(run.snapshot());
+        }
+
+        case 'get_findings': {
+          const run = this.resolveAudit(args.auditId);
+          const severity = asStringArray(args.severity) as Severity[] | undefined;
+          const file = asString(args.file);
+          const status = asString(args.status) as Finding['status'] | undefined;
+          return this.textResult(run.getFindings({ severity, file, status }));
+        }
+
+        case 'list_pending': {
+          const auditId = asString(args.auditId);
+          if (auditId) {
+            const run = this.resolveAudit(auditId);
+            return this.textResult({ requests: run.listPending() });
+          }
+          const all = [];
+          for (const run of this.audits.values()) all.push(...run.listPending());
+          return this.textResult({ requests: all });
+        }
+
+        case 'approve': {
+          const requestId = asString(args.requestId);
+          const contentHash = asString(args.contentHash);
+          if (!requestId || !contentHash) {
+            return this.textResult({ ok: false, error: 'requestId and contentHash are required' }, true);
+          }
+          const run = this.findAuditByRequest(requestId);
+          if (!run) return this.textResult({ ok: false, error: 'unknown_request' });
+          const res = await run.approve(requestId, contentHash, 'main-agent', asString(args.note));
+          return this.textResult(res);
+        }
+
+        case 'reject': {
+          const requestId = asString(args.requestId);
+          if (!requestId) return this.textResult({ ok: false, error: 'requestId is required' }, true);
+          const run = this.findAuditByRequest(requestId);
+          if (!run) return this.textResult({ ok: false, error: 'unknown_request' });
+          const res = run.reject(requestId, asString(args.reason), 'main-agent');
+          return this.textResult(res);
+        }
+
+        case 'get_report': {
+          const run = this.resolveAudit(args.auditId);
+          return this.textResult(run.buildReport());
+        }
+
+        case 'revert': {
+          const approvalId = asString(args.approvalId);
+          if (!approvalId) return this.textResult({ ok: false, error: 'approvalId is required' }, true);
+          const run = this.findAuditByApproval(approvalId);
+          if (!run) return this.textResult({ ok: false, error: 'unknown_approval' });
+          return this.textResult(run.revert(approvalId));
+        }
+
+        case 'cancel_audit': {
+          const run = this.resolveAudit(args.auditId);
+          run.cancel();
+          return this.textResult({ ok: true, state: run.currentState });
+        }
+
+        case 'get_skill': {
+          try {
+            const content = fs.readFileSync(SKILL_PATH, 'utf8');
+            return this.textResult({ content });
+          } catch (e) {
+            process.stderr.write(`[nu0vo-audit-mcp] get_skill failed: ${(e as Error)?.message ?? String(e)}\n`);
+            return this.textResult({ error: 'SKILL.md not found' }, true);
+          }
+        }
+
+        default:
+          return this.textResult({ error: `unknown tool: ${name}` }, true);
+      }
+    } catch (e) {
+      process.stderr.write(`[nu0vo-audit-mcp] tool ${name} failed: ${(e as Error)?.message ?? String(e)}\n`);
+      return this.textResult({ error: 'internal error' }, true);
+    }
+  }
+
+  listAudits(): string[] {
+    return [...this.audits.keys()];
+  }
+}

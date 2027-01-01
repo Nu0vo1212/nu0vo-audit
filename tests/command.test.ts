@@ -1,0 +1,168 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { runPwsh, Applier } from '../packages/core/src/approval/apply.ts';
+import { AuditLogger } from '../packages/core/src/logger.ts';
+import type { ApprovalRequest, RunCommandPayload } from '../packages/core/src/types.ts';
+import { cleanup, makeTempProject } from './helpers.ts';
+
+function cmdRequest(payload: Partial<RunCommandPayload> & { command: string }): ApprovalRequest {
+  const full: RunCommandPayload = {
+    kind: 'run_command',
+    cwd: payload.cwd ?? '.',
+    command: payload.command,
+    timeoutMs: payload.timeoutMs ?? 30_000,
+    shell: 'pwsh',
+  };
+  return {
+    id: 'ap_test',
+    auditId: 'aud_test',
+    kind: 'run_command',
+    createdAt: Date.now(),
+    expiresAt: Date.now() + 60_000,
+    agentId: 'fixer_1',
+    role: 'fixer',
+    payload: full,
+    contentHash: 'h',
+    status: 'pending',
+  };
+}
+
+function makeApplier(root: string, opts?: { scrubEnv?: boolean }) {
+  const logger = new AuditLogger(path.join(root, '.nu0vo', 'logs', 'cmd.jsonl'));
+  return new Applier({ root, logger, ...opts });
+}
+
+test('runPwsh: non-zero exit code and stderr are captured', async () => {
+  const root = makeTempProject({ 'a.txt': 'x' });
+  try {
+    const r = await runPwsh("Write-Error 'boom'; exit 3", root, 30_000, process.env);
+    assert.equal(r.exitCode, 3);
+    assert.match(r.stderr, /boom/);
+    assert.equal(r.timedOut, false);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('runPwsh: multi-line stdout keeps order and newlines', async () => {
+  const root = makeTempProject({ 'a.txt': 'x' });
+  try {
+    const r = await runPwsh("1..5 | ForEach-Object { \"line$_\" }", root, 30_000, process.env);
+    assert.equal(r.exitCode, 0);
+    const lines = r.stdout.trim().split(/\r?\n/);
+    assert.deepEqual(lines, ['line1', 'line2', 'line3', 'line4', 'line5']);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('runPwsh: large output is capped at 64KB and marked truncated', async () => {
+  const root = makeTempProject({ 'a.txt': 'x' });
+  try {
+    const r = await runPwsh("1..5000 | ForEach-Object { 'x' * 100 }", root, 60_000, process.env);
+    assert.equal(r.exitCode, 0);
+    assert.equal(r.truncated, true);
+    const bytes = Buffer.byteLength(r.stdout, 'utf8');
+    assert.ok(bytes <= 64 * 1024, `stdout ${bytes} bytes exceeds cap`);
+    assert.ok(bytes >= 64 * 1024 - 4, `stdout ${bytes} bytes should be near the cap`);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('runPwsh: small output is not marked truncated', async () => {
+  const root = makeTempProject({ 'a.txt': 'x' });
+  try {
+    const r = await runPwsh('Write-Output "hi"', root, 30_000, process.env);
+    assert.equal(r.truncated, false);
+    assert.equal(r.stdout.trim(), 'hi');
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('runPwsh: timeout kills a sleeping pwsh and resolves', async () => {
+  const root = makeTempProject({ 'a.txt': 'x' });
+  try {
+    const t0 = Date.now();
+    const r = await runPwsh('Start-Sleep -Seconds 30', root, 800, process.env);
+    assert.equal(r.timedOut, true);
+    assert.ok(Date.now() - t0 < 8000, `took ${Date.now() - t0}ms`);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('runPwsh: timeout also kills child processes holding the pipe (no hang)', async () => {
+  const root = makeTempProject({ 'a.txt': 'x' });
+  try {
+    const t0 = Date.now();
+    const r = await runPwsh('node -e "setTimeout(()=>{}, 30000)"', root, 800, process.env);
+    assert.equal(r.timedOut, true);
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 8000, `runPwsh hung for ${elapsed}ms on orphaned grandchild`);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('runPwsh: cwd is the requested directory', async () => {
+  const root = makeTempProject({ 'a.txt': 'x' });
+  try {
+    const sub = path.join(root, 'sub');
+    fs.mkdirSync(sub, { recursive: true });
+    const r = await runPwsh('(Get-Location).Path', sub, 30_000, process.env);
+    assert.equal(fs.realpathSync(r.stdout.trim()).toLowerCase(), fs.realpathSync(sub).toLowerCase());
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('Applier: scrubEnv removes secret-looking env vars before running', async () => {
+  const root = makeTempProject({ 'a.txt': 'x' });
+  const key = 'NU0VO_TEST_API_KEY';
+  const keep = 'NU0VO_TEST_PLAIN';
+  process.env[key] = 'super-secret-value';
+  process.env[keep] = 'visible-value';
+  try {
+    const applier = makeApplier(root, { scrubEnv: true });
+    const out = await applier.apply(cmdRequest({ command: `Write-Output "k=[$env:${key}] p=[$env:${keep}]"` }));
+    assert.equal(out.kind, 'applied');
+    assert.match(out.applied?.stdout ?? '', /k=\[\]/);
+    assert.match(out.applied?.stdout ?? '', /p=\[visible-value\]/);
+  } finally {
+    delete process.env[key];
+    delete process.env[keep];
+    cleanup(root);
+  }
+});
+
+test('Applier: scrubEnv=false keeps env vars', async () => {
+  const root = makeTempProject({ 'a.txt': 'x' });
+  const key = 'NU0VO_TEST_SECRET_TOKEN';
+  process.env[key] = 'kept-value';
+  try {
+    const applier = makeApplier(root, { scrubEnv: false });
+    const out = await applier.apply(cmdRequest({ command: `Write-Output "[$env:${key}]"` }));
+    assert.match(out.applied?.stdout ?? '', /\[kept-value\]/);
+  } finally {
+    delete process.env[key];
+    cleanup(root);
+  }
+});
+
+test('Applier: run_command result is recorded and logged with exit code', async () => {
+  const root = makeTempProject({ 'a.txt': 'x' });
+  try {
+    const applier = makeApplier(root);
+    const out = await applier.apply(cmdRequest({ command: 'Write-Output "ok"; exit 7' }));
+    assert.equal(out.kind, 'applied');
+    assert.equal(out.applied?.exitCode, 7);
+    assert.equal(out.message, 'command exited with 7');
+    assert.ok(applier.records.has('ap_test'));
+  } finally {
+    cleanup(root);
+  }
+});

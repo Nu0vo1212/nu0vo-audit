@@ -1,0 +1,12 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.nu0vo/
+.env
+.env.*
+*.pem
+*.key
+coverage/
+.secrets/
+
+*.tgz

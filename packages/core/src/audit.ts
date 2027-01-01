@@ -1,0 +1,611 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  ApprovalDecision,
+  ApprovalRequest,
+  AuditConfig,
+  AuditReport,
+  AuditState,
+  AuditStatus,
+  Finding,
+  ModelRef,
+  Provider,
+  Role,
+  Severity,
+  SkipEntry,
+  ToolSchema,
+} from './types.ts';
+import { createProvider } from './provider/index.ts';
+import { BudgetExhaustedError } from './provider/provider.ts';
+import { AuditLogger } from './logger.ts';
+import { ApprovalQueue, type ApproveResult, type RejectResult } from './approval/queue.ts';
+import { Applier } from './approval/apply.ts';
+import { Semaphore } from './scheduler/semaphore.ts';
+import { Backoff } from './scheduler/backoff.ts';
+import { Budget } from './scheduler/budget.ts';
+import { buildDeps, depsOf, reverseDepsOf, type DepGraph } from './risk/deps.ts';
+import { scoreFiles } from './risk/priority.ts';
+import { CacheStore } from './cache/cache.ts';
+import { TOOL_SCHEMAS } from './tools/registry.ts';
+import { runScout, runReviewer, runFixer, type AgentRuntime } from './agents/roles.ts';
+import { PROMPT_VERSION } from './agents/prompts.ts';
+import { canonicalJson, fileHash, sha256 } from './approval/hash.ts';
+import { globMatch, isDenied, redact } from './sandbox/redact.ts';
+import { toPosix } from './sandbox/path.ts';
+
+export interface AuditHooks {
+  onState?: (state: AuditState) => void;
+  onFinding?: (f: Finding) => void;
+  onApprovalRequest?: (r: ApprovalRequest) => void;
+}
+
+const DEFAULT_EXCLUDE = [
+  'node_modules/**',
+  '.git/**',
+  '.nu0vo/**',
+  'dist/**',
+  'build/**',
+  'coverage/**',
+];
+
+const SKIP_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.nu0vo',
+  'dist',
+  'build',
+  'coverage',
+  '.next',
+  '.venv',
+  'venv',
+  '__pycache__',
+]);
+
+export class AuditRun {
+  id: string;
+  root: string;
+  config: AuditConfig;
+  state: AuditState = 'queued';
+  startedAt: number;
+  finishedAt?: number;
+  findings: Finding[] = [];
+  covered: string[] = [];
+  skipped: SkipEntry[] = [];
+  tokens = { input: 0, output: 0, cachedInput: 0 };
+  logger: AuditLogger;
+  queue: ApprovalQueue;
+  applier: Applier;
+  budget: Budget;
+  cache: CacheStore;
+  error?: string;
+  done: Promise<AuditReport>;
+
+  private hooks: AuditHooks;
+  private providers: Record<string, Provider>;
+  private models: Record<Role, ModelRef>;
+  private runtime: AgentRuntime;
+  private semaphore: Semaphore;
+  private backoff: Backoff;
+  private include: string[];
+  private exclude: string[];
+  private maxFileBytes: number;
+  private maxFixFindings: number;
+  private filesTotal = 0;
+  private skippedKeys = new Set<string>();
+  private fileLocks = new Map<string, Promise<unknown>>();
+  private abort = new AbortController();
+  private cancelled = false;
+
+  /** Serialize fixers per file so they never build on stale content. */
+  private withFileLock<T>(file: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.fileLocks.get(file) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    this.fileLocks.set(file, next.then(() => undefined, () => undefined));
+    return next;
+  }
+
+  constructor(config: AuditConfig, hooks: AuditHooks = {}) {
+    this.id = 'aud_' + Math.random().toString(36).slice(2, 10);
+    this.config = config;
+    this.root = path.resolve(config.projectRoot);
+    this.startedAt = Date.now();
+    this.hooks = hooks;
+
+    const nu0voDir = path.join(this.root, '.nu0vo');
+    const logDir = config.logDir ?? path.join(nu0voDir, 'logs');
+    const cacheDir = config.cacheDir ?? path.join(nu0voDir, 'cache');
+
+    this.logger = new AuditLogger(path.join(logDir, `${this.id}.jsonl`));
+    this.budget = new Budget(config.tokenBudget ?? 200_000);
+    this.cache = new CacheStore(cacheDir);
+    this.applier = new Applier({
+      root: this.root,
+      logger: this.logger,
+      scrubEnv: config.scrubEnv ?? true,
+      commandTimeoutMs: config.commandTimeoutMs ?? 120_000,
+    });
+    this.queue = new ApprovalQueue({
+      auditId: this.id,
+      logger: this.logger,
+      timeoutMs: config.approvalTimeoutMs ?? 300_000,
+      apply: (req) => this.applier.apply(req),
+    });
+
+    const providers: Record<string, Provider> = {};
+    for (const [name, cfg] of Object.entries(config.providers ?? {})) {
+      providers[name] = createProvider(name, cfg);
+    }
+    this.providers = providers;
+
+    const firstProvider = Object.keys(providers)[0] ?? 'default';
+    const defModel: ModelRef = { provider: firstProvider, model: 'default' };
+    this.models = {
+      scout: config.models?.scout ?? defModel,
+      reviewer: config.models?.reviewer ?? defModel,
+      fixer: config.models?.fixer ?? defModel,
+    };
+
+    this.include = config.include ?? ['**/*'];
+    this.exclude = config.exclude ?? DEFAULT_EXCLUDE;
+    this.maxFileBytes = config.maxFileBytes ?? 512 * 1024;
+    this.maxFixFindings = config.maxFixFindings ?? 10;
+
+    this.semaphore = new Semaphore(config.concurrency ?? 4);
+    this.backoff = new Backoff();
+
+    this.runtime = {
+      auditId: this.id,
+      root: this.root,
+      queue: this.queue,
+      logger: this.logger,
+      budget: this.budget,
+      semaphore: this.semaphore,
+      backoff: this.backoff,
+      providers,
+      models: this.models,
+      tools: TOOL_SCHEMAS as ToolSchema[],
+      maxSteps: config.maxStepsPerAgent ?? 12,
+      commandTimeoutMs: config.commandTimeoutMs ?? 120_000,
+      signal: this.abort.signal,
+      onUsage: (u) => {
+        this.tokens.input += u.input ?? 0;
+        this.tokens.output += u.output ?? 0;
+        this.tokens.cachedInput += u.cachedInput ?? 0;
+      },
+    };
+
+    this.logger.log('audit_started', { auditId: this.id, root: this.root });
+    this.done = this.run().catch((e) => this.fail(e));
+  }
+
+  get currentState(): AuditState {
+    if (this.state === 'running' && this.queue.listPending(this.id).length > 0) {
+      return 'awaiting_approval';
+    }
+    return this.state;
+  }
+
+  private emitState(): void {
+    try {
+      this.hooks.onState?.(this.currentState);
+    } catch {
+      // hooks must not break the audit
+    }
+  }
+
+  private fail(e: unknown): AuditReport {
+    if (this.cancelled) return this.buildReport();
+    this.error = (e as Error)?.message ?? String(e);
+    this.state = 'failed';
+    this.finishedAt = Date.now();
+    this.logger.log('audit_failed', { auditId: this.id, error: this.error });
+    this.emitState();
+    return this.buildReport();
+  }
+
+  private async run(): Promise<AuditReport> {
+    this.state = 'running';
+    this.emitState();
+
+    const files = this.enumerateFiles();
+    this.filesTotal = files.length;
+    const graph = buildDeps(this.root, files);
+    const scored = scoreFiles(this.root, files, graph);
+
+    // Phase 1: scout every candidate file concurrently.
+    await Promise.all(scored.map((s) => this.scoutFile(s.file, graph)));
+    if (this.cancelled) return this.buildReport();
+
+    // Phase 2: reviewer only on files with scout findings.
+    const byFile = new Map<string, Finding[]>();
+    for (const f of this.findings) {
+      if (f.role !== 'scout') continue;
+      const arr = byFile.get(f.file) ?? [];
+      arr.push(f);
+      byFile.set(f.file, arr);
+    }
+    await Promise.all([...byFile.entries()].map(([file, list]) => this.reviewFile(file, list, graph)));
+    if (this.cancelled) return this.buildReport();
+
+    // Phase 3: fixer on confirmed findings.
+    const fixTargets = this.findings
+      .filter(
+        (f) =>
+          f.status === 'open' &&
+          (f.severity === 'critical' || f.severity === 'high' || f.severity === 'medium'),
+      )
+      .slice(0, this.maxFixFindings);
+    await Promise.all(fixTargets.map((f) => this.withFileLock(f.file, () => this.fixFinding(f))));
+    if (this.cancelled) return this.buildReport();
+
+    this.state = 'completed';
+    this.finishedAt = Date.now();
+    this.logger.log('audit_completed', {
+      auditId: this.id,
+      findings: this.findings.length,
+      skipped: this.skipped.length,
+    });
+    this.emitState();
+    return this.buildReport();
+  }
+
+  private enumerateFiles(): string[] {
+    const out: string[] = [];
+    const stack: string[] = [this.root];
+    while (stack.length > 0) {
+      const dir = stack.pop() as string;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const e of entries) {
+        const full = path.join(dir, e.name);
+        const rel = toPosix(path.relative(this.root, full));
+        if (e.isDirectory()) {
+          if (SKIP_DIRS.has(e.name)) continue;
+          if (this.exclude.some((g) => globMatch(g, rel))) continue;
+          stack.push(full);
+        } else if (e.isFile()) {
+          if (this.exclude.some((g) => globMatch(g, rel))) continue;
+          if (!this.include.some((g) => globMatch(g, rel))) continue;
+          out.push(rel);
+        }
+      }
+    }
+    return out.sort();
+  }
+
+  private addSkipped(entry: SkipEntry): void {
+    const k = `${entry.file}|${entry.reason}|${entry.detail ?? ''}`;
+    if (this.skippedKeys.has(k)) return;
+    this.skippedKeys.add(k);
+    this.skipped.push(entry);
+  }
+
+  private addFinding(f: Finding): void {
+    this.findings.push(f);
+    try {
+      this.hooks.onFinding?.(f);
+    } catch {
+      // ignore
+    }
+  }
+
+  private readFileForModel(file: string): string | null {
+    if (isDenied(file)) {
+      this.addSkipped({ file, reason: 'ignored', detail: 'protected' });
+      return null;
+    }
+    const abs = path.join(this.root, file);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(abs);
+    } catch {
+      return null;
+    }
+    if (stat.size > this.maxFileBytes) {
+      this.addSkipped({ file, reason: 'too-large' });
+      return null;
+    }
+    let buf: Buffer;
+    try {
+      buf = fs.readFileSync(abs);
+    } catch {
+      return null;
+    }
+    if (buf.subarray(0, 4096).includes(0)) {
+      this.addSkipped({ file, reason: 'binary' });
+      return null;
+    }
+    const red = redact(buf.toString('utf8'));
+    if (red.hits.length > 0) this.logger.log('redaction', { file, hits: red.hits });
+    return red.text;
+  }
+
+  private relatedHashes(file: string, graph: DepGraph): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const d of depsOf(graph, file)) out[d] = fileHash(path.join(this.root, d)) ?? '';
+    for (const r of reverseDepsOf(graph, file)) out[`^${r}`] = fileHash(path.join(this.root, r)) ?? '';
+    return out;
+  }
+
+  private cacheKeyFor(role: Role, file: string, graph: DepGraph, findingsHash: string | null): string {
+    const ref = this.models[role];
+    return sha256(
+      canonicalJson({
+        role,
+        provider: ref.provider,
+        model: ref.model,
+        promptVersion: PROMPT_VERSION,
+        file,
+        fileHash: fileHash(path.join(this.root, file)) ?? '',
+        related: this.relatedHashes(file, graph),
+        findingsHash,
+      }),
+    );
+  }
+
+  private async scoutFile(file: string, graph: DepGraph): Promise<void> {
+    if (this.cancelled) return;
+    const content = this.readFileForModel(file);
+    if (content === null) return;
+
+    const key = this.cacheKeyFor('scout', file, graph, null);
+    const cached = this.cache.get(key);
+    if (cached) {
+      this.covered.push(file);
+      this.addSkipped({ file, reason: 'cached', detail: 'scout' });
+      for (const f of cached.findings) this.addFinding({ ...f, status: 'open' });
+      this.logger.log('cache_hit', { role: 'scout', file, key });
+      return;
+    }
+
+    if (!this.budget.canSpend(500)) {
+      this.addSkipped({ file, reason: 'budget', detail: 'scout' });
+      return;
+    }
+    this.budget.reserve(500);
+
+    try {
+      const found = await runScout(this.runtime, `scout_${file}`, file, content);
+      this.covered.push(file);
+      for (const f of found) this.addFinding(f);
+      this.cache.set(key, {
+        key,
+        role: 'scout',
+        model: this.models.scout.model,
+        file,
+        fileHash: fileHash(path.join(this.root, file)) ?? '',
+        deps: this.relatedHashes(file, graph),
+        findings: found,
+        tokens: { input: 0, output: 0 },
+        createdAt: Date.now(),
+      });
+      this.logger.log('scout_done', { file, findings: found.length });
+    } catch (e) {
+      if (this.cancelled) return;
+      if (e instanceof BudgetExhaustedError) {
+        this.addSkipped({ file, reason: 'budget', detail: 'scout' });
+      } else {
+        this.addSkipped({ file, reason: 'error', detail: `scout: ${(e as Error).message}` });
+        this.logger.log('scout_error', { file, error: (e as Error).message });
+      }
+    } finally {
+      this.budget.release(500);
+    }
+  }
+
+  private replaceFindings(file: string, next: Finding[]): void {
+    this.findings = this.findings.filter(
+      (f) => f.file !== file || (f.role !== 'scout' && f.role !== 'reviewer'),
+    );
+    for (const f of next) this.findings.push(f);
+  }
+
+  private async reviewFile(file: string, scoutFindings: Finding[], graph: DepGraph): Promise<void> {
+    if (this.cancelled) return;
+    const content = this.readFileForModel(file);
+    if (content === null) return;
+
+    const findingsHash = sha256(
+      JSON.stringify(scoutFindings.map((f) => [f.line ?? 0, f.category, f.title, f.severity])),
+    );
+    const key = this.cacheKeyFor('reviewer', file, graph, findingsHash);
+    const cached = this.cache.get(key);
+    if (cached) {
+      this.replaceFindings(file, cached.findings.map((f) => ({ ...f, status: 'open' })));
+      this.addSkipped({ file, reason: 'cached', detail: 'reviewer' });
+      this.logger.log('cache_hit', { role: 'reviewer', file, key });
+      return;
+    }
+
+    if (!this.budget.canSpend(500)) {
+      this.addSkipped({ file, reason: 'budget', detail: 'reviewer' });
+      return;
+    }
+    this.budget.reserve(500);
+
+    try {
+      const confirmed = await runReviewer(this.runtime, `reviewer_${file}`, file, scoutFindings, content);
+      this.replaceFindings(file, confirmed);
+      this.cache.set(key, {
+        key,
+        role: 'reviewer',
+        model: this.models.reviewer.model,
+        file,
+        fileHash: fileHash(path.join(this.root, file)) ?? '',
+        deps: this.relatedHashes(file, graph),
+        findings: confirmed,
+        tokens: { input: 0, output: 0 },
+        createdAt: Date.now(),
+      });
+      this.logger.log('review_done', { file, confirmed: confirmed.length });
+    } catch (e) {
+      if (this.cancelled) return;
+      if (e instanceof BudgetExhaustedError) {
+        this.addSkipped({ file, reason: 'budget', detail: 'reviewer' });
+      } else {
+        this.addSkipped({ file, reason: 'error', detail: `reviewer: ${(e as Error).message}` });
+        this.logger.log('reviewer_error', { file, error: (e as Error).message });
+      }
+    } finally {
+      this.budget.release(500);
+    }
+  }
+
+  private async fixFinding(finding: Finding): Promise<void> {
+    if (this.cancelled) return;
+    const content = this.readFileForModel(finding.file);
+    if (content === null) return;
+    const baseHash = fileHash(path.join(this.root, finding.file)) ?? '';
+
+    if (!this.budget.canSpend(500)) {
+      this.addSkipped({ file: finding.file, reason: 'budget', detail: 'fixer' });
+      return;
+    }
+    this.budget.reserve(500);
+
+    try {
+      await runFixer(this.runtime, `fixer_${finding.id}`, finding, content, {
+        targetFile: finding.file,
+        expectedFileHash: baseHash,
+      });
+    } catch (e) {
+      if (this.cancelled) return;
+      if (e instanceof BudgetExhaustedError) {
+        this.addSkipped({ file: finding.file, reason: 'budget', detail: 'fixer' });
+      } else {
+        this.logger.log('fixer_error', { finding: finding.id, error: (e as Error).message });
+      }
+    } finally {
+      this.budget.release(500);
+    }
+
+    const reqs = this.queue.all().filter((r) => r.findingId === finding.id);
+    if (reqs.some((r) => r.status === 'applied')) finding.status = 'fix-applied';
+    else if (reqs.length > 0) finding.status = 'fix-rejected';
+    else finding.status = 'open';
+  }
+
+  // ---------- public control surface ----------
+
+  snapshot(): AuditStatus {
+    const pending = this.queue.listPending(this.id);
+    const skippedSummary = { budget: 0, cached: 0, ignored: 0, error: 0, binary: 0, tooLarge: 0 };
+    for (const s of this.skipped) {
+      if (s.reason === 'budget') skippedSummary.budget++;
+      else if (s.reason === 'cached') skippedSummary.cached++;
+      else if (s.reason === 'ignored') skippedSummary.ignored++;
+      else if (s.reason === 'error') skippedSummary.error++;
+      else if (s.reason === 'binary') skippedSummary.binary++;
+      else if (s.reason === 'too-large') skippedSummary.tooLarge++;
+    }
+    const applied = this.queue.all().filter((r) => r.status === 'applied').length;
+    return {
+      auditId: this.id,
+      state: this.currentState,
+      progress: {
+        filesTotal: this.filesTotal,
+        filesScanned: this.covered.length,
+        filesCached: skippedSummary.cached,
+        filesSkipped: this.skipped.length,
+        findings: this.findings.length,
+        pendingApprovals: pending.length,
+        appliedChanges: applied,
+      },
+      tokens: { ...this.tokens },
+      budget: this.budget.snapshot(),
+      pendingApprovalIds: pending.map((p) => p.id),
+      skippedSummary,
+    };
+  }
+
+  listPending(): ApprovalRequest[] {
+    return this.queue.listPending(this.id);
+  }
+
+  async approve(requestId: string, contentHash: string, by?: string, note?: string): Promise<ApproveResult> {
+    return this.queue.approve(requestId, contentHash, by, note);
+  }
+
+  reject(requestId: string, reason?: string, by?: string): RejectResult {
+    return this.queue.reject(requestId, reason, by);
+  }
+
+  revert(approvalId: string): { ok: boolean; error?: string } {
+    const res = this.applier.revert(approvalId);
+    if (res.ok) {
+      this.queue.markReverted(approvalId);
+      const req = this.queue.get(approvalId);
+      if (req?.findingId) {
+        const f = this.findings.find((x) => x.id === req.findingId);
+        if (f && f.status === 'fix-applied') f.status = 'open';
+      }
+    }
+    return res;
+  }
+
+  /** Stop the audit: abort in-flight model calls, reject pending approvals, mark cancelled. */
+  cancel(): void {
+    if (this.cancelled) return;
+    if (this.state === 'completed' || this.state === 'failed' || this.state === 'cancelled') return;
+    this.cancelled = true;
+    this.abort.abort();
+    for (const req of this.queue.listPending(this.id)) {
+      this.queue.reject(req.id, 'audit cancelled', 'system');
+    }
+    this.state = 'cancelled';
+    this.finishedAt = Date.now();
+    this.logger.log('audit_cancelled', { auditId: this.id });
+    this.emitState();
+  }
+
+  getFindings(filter?: {
+    severity?: Severity[];
+    file?: string;
+    status?: Finding['status'];
+  }): { findings: Finding[]; skipped: SkipEntry[]; covered: string[] } {
+    let out = this.findings;
+    if (filter?.severity && filter.severity.length > 0) {
+      out = out.filter((f) => filter.severity!.includes(f.severity));
+    }
+    if (filter?.file) {
+      out = out.filter((f) => f.file === filter.file || f.file.endsWith(filter.file as string));
+    }
+    if (filter?.status) {
+      out = out.filter((f) => f.status === filter.status);
+    }
+    return { findings: out, skipped: this.skipped, covered: this.covered };
+  }
+
+  buildReport(): AuditReport {
+    return {
+      auditId: this.id,
+      root: this.root,
+      startedAt: this.startedAt,
+      finishedAt: this.finishedAt,
+      state: this.currentState,
+      findings: this.findings,
+      covered: this.covered,
+      skipped: this.skipped,
+      approvals: this.queue.all().map((r) => ({
+        id: r.id,
+        status: r.status,
+        kind: r.kind,
+        path: r.payload.kind === 'write_file' ? r.payload.path : undefined,
+        command: r.payload.kind === 'run_command' ? r.payload.command : undefined,
+      })),
+      tokens: { ...this.tokens },
+      budget: this.budget.snapshot(),
+      error: this.error,
+    };
+  }
+}
+
+export function startAudit(config: AuditConfig, hooks: AuditHooks = {}): AuditRun {
+  return new AuditRun(config, hooks);
+}
+
+export type { ApprovalDecision, ApproveResult, RejectResult };
