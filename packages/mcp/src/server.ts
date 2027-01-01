@@ -69,11 +69,12 @@ export const TOOL_LIST = [
         logDir: { type: 'string' },
         stateDir: { type: 'string' },
         reportDir: { type: 'string' },
-        contextFile: { type: 'string', description: 'Project context file (relative to root, e.g. INFO.md) injected into prompts as data' },
-        resume: { type: 'boolean', description: 'Reuse per-file records from earlier runs when the file hash and models still match' },
+        contextFile: { type: 'string', description: 'Context file (relative to root or absolute) delivered to prompts as fenced data' },
+        maxContextBytes: { type: 'integer', description: 'Size cap for contextFile in bytes (default 1 MiB)' },
+        resume: { type: 'boolean', description: 'Reuse per-file records from earlier runs when the file hash still matches' },
         scope: {
           type: 'object',
-          description: 'Which files to audit: all (default), working (uncommitted changes), or ref (files that differ from a git ref such as origin/main)',
+          description: 'Which files to audit: all (default), working (uncommitted changes vs git or the latest local snapshot), or ref (a git ref, or a snapshot id / audit id when git is unavailable)',
           properties: {
             mode: { type: 'string', enum: ['all', 'working', 'ref'] },
             ref: { type: 'string' },
@@ -338,6 +339,7 @@ export class McpServer {
             stateDir: asString(args.stateDir),
             reportDir: asString(args.reportDir),
             contextFile: asString(args.contextFile),
+            maxContextBytes: typeof args.maxContextBytes === 'number' ? args.maxContextBytes : undefined,
             resume: typeof args.resume === 'boolean' ? args.resume : undefined,
             scope,
             include: asStringArray(args.include),

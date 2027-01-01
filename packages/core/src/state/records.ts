@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AuditScope, AuditState, Finding, Role, SkipEntry } from '../types.ts';
+import type { AuditScope, AuditState, Finding, FindingVerdict, Role, SkipEntry } from '../types.ts';
 
 /** How far a file got in the pipeline when its record was written. */
 export type RecordStage = 'scouted' | 'reviewed';
@@ -12,6 +12,8 @@ export interface AnalysisEntry {
   model: string;
   fileHash: string;
   findingIds: string[];
+  /** Set when the entry was appended because a record was reused instead of re-run. */
+  note?: string;
 }
 
 /**
@@ -47,7 +49,32 @@ export interface RunRecord {
   error?: string;
 }
 
-const MAX_HISTORY = 50;
+/** File hashes of one completed audit, used to diff without git. */
+export interface SnapshotRecord {
+  snapshotId: string;
+  auditId: string;
+  projectId: string;
+  createdAt: number;
+  files: Record<string, string>;
+}
+
+/** Cached outcome of one reviewer re-check pass, keyed by its inputs. */
+export interface RevalidateCacheEntry {
+  key: string;
+  file: string;
+  fileHash: string;
+  model: string;
+  at: number;
+  results: {
+    id: string;
+    verdict: FindingVerdict;
+    severity?: Finding['severity'];
+    line?: number;
+    evidence?: string;
+    explanation?: string;
+    confidence?: number;
+  }[];
+}
 
 function writeJsonAtomic(file: string, value: unknown): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -94,6 +121,8 @@ export class StateStore {
   readonly filesDir: string;
   readonly runsDir: string;
   readonly reportsDir: string;
+  readonly snapshotsDir: string;
+  readonly revalidationsDir: string;
 
   constructor(root: string, opts: { stateDir?: string; reportDir?: string } = {}) {
     this.root = path.resolve(root);
@@ -101,6 +130,8 @@ export class StateStore {
     this.filesDir = path.join(this.dir, 'files');
     this.runsDir = path.join(this.dir, 'runs');
     this.reportsDir = path.resolve(opts.reportDir ?? path.join(this.dir, 'reports'));
+    this.snapshotsDir = path.join(this.dir, 'snapshots');
+    this.revalidationsDir = path.join(this.dir, 'revalidations');
   }
 
   /** Resolve a source file's record path, refusing anything that escapes filesDir. */
@@ -125,11 +156,8 @@ export class StateStore {
   writeFileRecord(record: FileRecord): void {
     const p = this.recordPath(record.file);
     if (!p) return;
-    const trimmed: FileRecord = {
-      ...record,
-      history: record.history.slice(-MAX_HISTORY),
-    };
-    writeJsonAtomic(p, trimmed);
+    // History is append-only and never trimmed: it is the audit trail of a file.
+    writeJsonAtomic(p, record);
   }
 
   listFileRecords(): FileRecord[] {
@@ -177,6 +205,50 @@ export class StateStore {
       if (r && typeof r.auditId === 'string') out.push(r);
     }
     return out.sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+  }
+
+  writeSnapshot(entry: Omit<SnapshotRecord, 'snapshotId'>): SnapshotRecord {
+    const snapshotId = 'snap_' + crypto.randomBytes(6).toString('hex');
+    const record: SnapshotRecord = { snapshotId, ...entry };
+    writeJsonAtomic(path.join(this.snapshotsDir, `${snapshotId}.json`), record);
+    return record;
+  }
+
+  listSnapshots(): SnapshotRecord[] {
+    let names: string[];
+    try {
+      names = fs.readdirSync(this.snapshotsDir).filter((n) => n.endsWith('.json'));
+    } catch {
+      return [];
+    }
+    const out: SnapshotRecord[] = [];
+    for (const n of names) {
+      const r = readJson(path.join(this.snapshotsDir, n)) as SnapshotRecord | null;
+      if (r && typeof r.snapshotId === 'string' && r.files && typeof r.files === 'object') out.push(r);
+    }
+    return out.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+  }
+
+  latestSnapshot(): SnapshotRecord | null {
+    return this.listSnapshots()[0] ?? null;
+  }
+
+  /** Look up a snapshot by its own id or by the audit that produced it. */
+  readSnapshot(id: string): SnapshotRecord | null {
+    const all = this.listSnapshots();
+    return all.find((s) => s.snapshotId === id) ?? all.find((s) => s.auditId === id) ?? null;
+  }
+
+  readRevalidate(key: string): RevalidateCacheEntry | null {
+    const raw = readJson(path.join(this.revalidationsDir, `${safeId(key)}.json`)) as
+      | RevalidateCacheEntry
+      | null;
+    if (!raw || raw.key !== key || !Array.isArray(raw.results)) return null;
+    return raw;
+  }
+
+  writeRevalidate(entry: RevalidateCacheEntry): void {
+    writeJsonAtomic(path.join(this.revalidationsDir, `${safeId(entry.key)}.json`), entry);
   }
 
   writeReport(auditId: string, markdown: string): string {

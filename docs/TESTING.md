@@ -8,7 +8,7 @@ npm test            # node --test
 npm run build       # 编译到 dist/
 ```
 
-本次结果：**类型检查 0 错误，89 项测试通过，0 失败**（Windows 11 + Node 24.19.0）。
+本次结果：**类型检查 0 错误，98 项测试通过，0 失败**（Windows 11 + Node 24.19.0）。
 
 另用真实 OpenAI 兼容端点（`deepseek-v4.1-flash`）跑过一次完整流程：扫描 → 复核 → 4 次写入申请 → 主模型批准 → 应用，4 个发现全部 `fix-applied`，最终文件同时保留 4 个修复（见下文"真实端点验证"）。
 
@@ -60,9 +60,10 @@ node examples/real-audit.ts
 | `tests/finding-id.test.ts` | 稳定 finding ID：与行号/严重级别/状态/路径写法无关；同标题稳定去重；不同文件、不同标题、不同 projectId 得到不同 ID |
 | `tests/state-resume.test.ts` | 每文件记录与只追加历史（二次运行 history 增长）、运行记录；`resume` 复用 reviewed 记录（0 次模型调用、同 ID、无 cached skip）；文件改动后重新扫描；中断后续跑只补未完成文件 |
 | `tests/diff-scope.test.ts` | `working` 范围（已改 + 未跟踪）、`ref` 范围（相对 `HEAD~1`）；非 git 目录与坏 ref 抛 `ScopeError`，审计以 `failed` 结束并带原因 |
-| `tests/revalidate.test.ts` | 复核三态：`confirmed` / `fixed`（文件已变且不再报）/ `false-positive`；结论写入 finding 与文件记录；审计进行中拒绝复核 |
-| `tests/report-export.test.ts` | Markdown/JSON 导出到 `.nu0vo/reports`；`contextFile` 以 DATA 注入系统提示；项目外 `contextFile` 被忽略；模型伪造的越界 `file` 回落到被扫文件 |
+| `tests/revalidate.test.ts` | 复核三态：`confirmed` / `fixed`（文件已变且不再报）/ `false-positive`；结论写入 finding 与文件记录；按 finding id 对齐（改标题但回传 id 仍确认；同类同行号不同标题不再误配）；重复复核读缓存（`cached` 计数、0 次模型调用），文件改动后缓存失效；审计进行中拒绝复核 |
+| `tests/report-export.test.ts` | Markdown/JSON 导出到 `.nu0vo/reports`；`contextFile` 以带 nonce 的围栏进 user 消息、不进 system 提示词；内容伪造围栏被拆；项目外路径照读；缺失或超限直接报错；模型伪造的越界 `file` 回落到被扫文件 |
 | `tests/mcp-v2.test.ts` | MCP 暴露 `revalidate` / `export_report`；`scope` 参数校验报错；`get_report(format=markdown)`、`export_report`、`revalidate` 全链路 |
+| `tests/continuity.test.ts` | 换模型后 `resume` 仍复用（0 次模型调用、历史带 `resumed` 备注、原模型保留）；history 写 120 条读回仍 120 条；无 git 时 `working` 对比最新快照、`ref` 接受快照 id、无快照覆盖全部、未知 ref 明确失败 |
 
 ## 自审记录（人工执行，不在 `node --test` 内）
 

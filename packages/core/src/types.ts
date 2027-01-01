@@ -225,10 +225,12 @@ export interface AuditConfig {
   maxFileBytes?: number;
   /** Which files to audit. Defaults to the whole project. */
   scope?: AuditScope;
-  /** Reuse per-file records from earlier runs when the file hash and model still match. */
+  /** Reuse per-file records from earlier runs when the file hash still matches. */
   resume?: boolean;
-  /** Optional context file (relative to projectRoot) injected into prompts as data. */
+  /** Optional context file (relative to projectRoot, or absolute) delivered to prompts as data. */
   contextFile?: string;
+  /** Size cap for contextFile in bytes. Defaults to 1 MiB; larger files fail the audit. */
+  maxContextBytes?: number;
   /** Stable project id. Defaults to the id stored in <root>/.nu0vo/project.json. */
   projectId?: string;
   /** Directory holding per-file records and run records. Defaults to <root>/.nu0vo. */
@@ -289,5 +291,7 @@ export interface AuditReport {
   budget: { limit: number; used: number; exhausted: boolean };
   /** Number of files reused from earlier per-file records (resume mode). */
   resumed: number;
+  /** How the file set was resolved: whole project, git diff, or a local snapshot diff. */
+  scopeSource: 'all' | 'git' | 'snapshot';
   error?: string;
 }

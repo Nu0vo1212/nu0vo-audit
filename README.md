@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/version-0.1.0-blue" alt="Version">
   <img src="https://img.shields.io/badge/node-%3E%3D22.18-brightgreen" alt="Node">
   <img src="https://img.shields.io/badge/protocol-MCP%20stdio-orange" alt="Protocol">
-  <img src="https://img.shields.io/badge/tests-89%20passing-success" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-98%20passing-success" alt="Tests">
   <img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="License">
 </p>
 
@@ -93,13 +93,13 @@ pending ──reject──► rejected                              approved
 ### 状态、范围与复核
 
 - **稳定 finding ID**：`finding_<16 hex>` = `sha256(projectId, 归一化路径, 标题)`，不依赖行号、严重级别或状态。同一个问题跨运行、跨复核都是同一个 ID。
-- **每文件一份记录** `<root>/.nu0vo/files/<path>.json`：findings、`history`（只追加，每次 scout/review 记一条）、阶段（`scouted`/`reviewed`）、模型与文件哈希。
+- **每文件一份记录** `<root>/.nu0vo/files/<path>.json`：findings、`history`（只追加、不截断，每次 scout/review/复用记一条）、阶段（`scouted`/`reviewed`）、模型与文件哈希。
 - **运行记录** `<root>/.nu0vo/runs/<auditId>.json`：范围、覆盖、跳过、token、finding ID。
-- **恢复（resume）**：`resume: true` 时，文件哈希与模型都一致的文件直接复用记录——`reviewed` 跳过 scout 与 review，`scouted` 只跳过 scout；中断后重跑从断点继续。
-- **范围（scope）**：`all`（默认）、`working`（未提交改动 + untracked）、`ref`（相对某个 git ref 的 diff，如 `origin/main`）。范围外的文件不进入审计。
-- **复核（revalidate）**：用 reviewer 重判已有 findings，给出 `confirmed` / `false-positive` / `fixed`（文件已变且不再报）三种结论，写回 finding 与记录。
+- **恢复（resume）**：`resume: true` 时，只要文件内容（哈希）没变就复用记录——`reviewed` 跳过 scout 与 review，`scouted` 只跳过 scout；换模型不影响复用（原模型记在记录里，历史里追加一条 `resumed` 说明）。
+- **范围（scope）**：`all`（默认）、`working`（未提交改动 + untracked）、`ref`（相对某个 git ref 的 diff，如 `origin/main`）。没有 git 时自动回退：每次完成的审计都会写一份文件哈希快照 `<root>/.nu0vo/snapshots/snap_*.json`，`working` 对比最新快照，`ref` 可以直接写快照 id 或产出它的 auditId。
+- **复核（revalidate）**：用 reviewer 重判已有 findings，按 finding ID 对齐（reviewer 回传 id；没回传时要求类别、行号、标题完全一致，不做模糊匹配），给出 `confirmed` / `false-positive` / `fixed`（文件已变且不再报）三种结论，写回 finding 与记录。同样的输入（文件内容、findings、模型、提示版本）重复复核直接读缓存 `<root>/.nu0vo/revalidations/`，不调用模型。
 - **导出（export_report）**：Markdown 或 JSON 报告写到 `<root>/.nu0vo/reports/<auditId>.md|.json`。
-- **项目上下文**：`contextFile`（如 `INFO.md`）内容以 DATA 身份注入 scout/reviewer 提示词并计入缓存键；越界或过大直接忽略。
+- **项目上下文**：`contextFile` 可以是相对路径或绝对路径（项目外也读），内容完整传入不截断（上限 `maxContextBytes`，默认 1 MiB，超出直接报错）；文件缺失或不可读同样报错，不静默忽略。内容以带随机 nonce 的 `--- BEGIN PROJECT CONTEXT [nonce] ---` 围栏放进 **user 消息**（不进 system 提示词），注入前脱敏、剥离控制字符、拆掉伪造的围栏标记，并计入缓存键。
 
 ### 安全
 
@@ -109,6 +109,7 @@ pending ──reject──► rejected                              approved
 - 所有路径经 `resolveInRoot` 校验（词法 + `realpath` 双重），符号链接越界同样拒绝。
 - 命令固定通过 `pwsh -NoProfile -NonInteractive -Command` 执行，cwd 限定项目内，子进程默认剔除 provider 密钥环境变量，输出截断 64KB。
 - 命令原文即执行内容，core 不做任何改写或拼接。
+- 项目上下文走 user 消息里的随机 nonce 围栏，不进 system 提示词；注入前脱敏、剥离控制字符，并拆掉内容里伪造的围栏标记。
 
 ### 可审计与撤销
 
@@ -259,8 +260,9 @@ node examples/real-audit.ts
 | `stateDir` | `<root>/.nu0vo` | 每文件记录与运行记录目录 |
 | `reportDir` | `<root>/.nu0vo/reports` | 导出报告目录 |
 | `scope` | `{ mode: 'all' }` | `all` / `working`（未提交改动）/ `ref`（相对某 git ref 的 diff） |
-| `resume` | `false` | 复用未变文件的记录，从断点继续 |
-| `contextFile` | — | 项目上下文文件（如 `INFO.md`），以 DATA 身份注入提示词 |
+| `resume` | `false` | 复用未变文件（哈希一致）的记录，从断点继续；换模型不影响 |
+| `contextFile` | — | 上下文文件（相对项目根或绝对路径），以带 nonce 的 DATA 围栏放进 user 消息 |
+| `maxContextBytes` | `1048576` | `contextFile` 大小上限，超出报错 |
 | `projectId` | `.nu0vo/project.json` 中的 id | 稳定 finding ID 的命名空间 |
 
 ## 目录结构
@@ -281,7 +283,7 @@ nu0vo-audit/
 │   ├── core/src/         # provider、沙盒、审批、调度、风险排序、缓存、agent loop、编排
 │   └── mcp/src/          # stdio JSON-RPC MCP 服务
 ├── dist/                 # npm run build 产物（发布包入口）
-└── tests/                # 89 项测试
+└── tests/                # 98 项测试
 ```
 
 ## 测试与质量
@@ -291,7 +293,7 @@ npm run typecheck   # tsc --noEmit
 npm test            # node --test
 ```
 
-本次结果：**类型检查 0 错误，89 项测试通过，0 失败**（Windows 11 + Node 24.19.0）。CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令。
+本次结果：**类型检查 0 错误，98 项测试通过，0 失败**（Windows 11 + Node 24.19.0）。CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令。
 
 覆盖：
 
@@ -306,10 +308,10 @@ npm test            # node --test
 - 命令执行：非零退出码与 stderr、多行输出、64KB 精确截断、超时杀进程、超时后子进程持有管道不挂起、cwd、环境变量剔除
 - MCP 协议与真实 stdio 子进程、provider 适配器（本地 HTTP mock）、限流退避
 - 稳定 finding ID（与行号/严重级别/路径写法无关、同标题稳定去重）
-- 每文件记录与只追加的历史、运行记录、resume（未变文件 0 次模型调用；文件改动后重扫；中断后续跑只补未完成文件）
-- 范围（`working` / `ref`，临时 git 仓库实跑；坏 ref 或非 git 目录给出明确失败）
-- 复核三态（`confirmed` / `fixed` / `false-positive`）与结论落盘、审计进行中拒绝复核
-- Markdown / JSON 导出、`contextFile` 注入与越界忽略、模型伪造 `file` 路径回落
+- 每文件记录与只追加不截断的历史（120 条写入读回仍是 120 条）、运行记录、resume（未变文件 0 次模型调用；换模型照样复用并留 `resumed` 记录；文件改动后重扫；中断后续跑只补未完成文件）
+- 范围（`working` / `ref`，临时 git 仓库实跑；无 git 时 `working` 对比最新快照、`ref` 接受快照 id / auditId；无快照覆盖全部；坏 ref 给出明确失败）
+- 复核三态（`confirmed` / `fixed` / `false-positive`）与结论落盘；按 finding ID 对齐（改标题但回传 id 仍确认；同类同行号但不同标题不再误配）；重复复核走缓存 0 次模型调用；审计进行中拒绝复核
+- Markdown / JSON 导出；`contextFile` 走 user 消息的 nonce 围栏（不进 system 提示词、伪造围栏被拆、项目外路径可读、缺失或超限直接报错）；模型伪造 `file` 路径回落
 
 另用真实 OpenAI 兼容端点（`deepseek-v4.1-flash`）跑通完整流程：4 个发现全部 `fix-applied`，最终文件同时保留 4 个修复。第一次真实运行暴露的并发覆盖问题已修复并加了回归测试。
 
@@ -327,15 +329,6 @@ npm test            # node --test
 - **传输只有 stdio**：HTTP / SSE 未实现。
 - **符号链接测试会跳过**：在无法创建符号链接的环境（权限不足）提前返回，不报错。
 - **并发调度验证有限**：并发/预算逻辑只在假模型下验证，没有在真实网络抖动下验证。
-
-### 新能力带来的限制
-
-- **复核有成本且依赖模型判断**：`revalidate` 按文件重新调用 reviewer，消耗 token；结论取决于 reviewer；标题被改写时按“同类别 + 同行号 ±2”兜底匹配，可能错配。
-- **resume 有条件**：只复用文件哈希与模型都一致的记录；换模型或改文件就重新扫描。
-- **范围依赖 git**：`working` / `ref` 需要目标目录是 git 仓库且 `git` 可用，否则审计直接 `failed`（不会退化成全量扫描）。
-- **上下文文件受限**：`contextFile` 必须在项目根内、不超过 64KB，读入后还会截断到 20,000 字符；越界 / 过大 / 不可读直接忽略并记日志。
-- **历史记录会截断**：每文件记录的 `history` 只保留最近 50 条（追加写入但会截尾）。
-- **上下文隔离不是强约束**：`contextFile` 以 DATA 身份注入提示词，属于提示词层面的隔离，模型仍可能被其中内容误导。
 
 ### 硬性上限与已知取舍
 

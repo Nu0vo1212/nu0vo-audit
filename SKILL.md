@@ -66,9 +66,9 @@ start_audit({ root: "<项目路径>", models: { scout, reviewer, fixer }, tokenB
 - `scope: { mode: 'all' }`（默认）审计全部文件。
 - `scope: { mode: 'working' }` 只审计未提交改动和未跟踪文件。
 - `scope: { mode: 'ref', ref: 'origin/main' }` 只审计相对该 ref 有差异的文件。
-- 范围需要目标目录是 git 仓库；`git diff` 失败时审计以 `failed` 结束，`error` 里有原因。
-- `resume: true`：文件哈希与模型都没变的文件直接复用上次的记录（`reviewed` 跳过 scout+review，`scouted` 只跳过 scout）。中断后重跑同一条命令即可续跑。
-- `contextFile: "INFO.md"`：项目上下文，作为 DATA 注入提示词；必须在项目目录内，越界或过大被忽略。
+- 没有 git 时自动回退：每次完成的审计都会写文件哈希快照（`<root>/.nu0vo/snapshots/snap_*.json`）。`working` 对比最新快照；`ref` 可以写快照 id 或产出它的 auditId；两者都没有时 `working` 覆盖全部文件，`ref` 以 `failed` 结束并说明原因。报告的 `scopeSource` 说明本次用的是 `git` 还是 `snapshot`。
+- `resume: true`：文件哈希没变的文件直接复用上次的记录（`reviewed` 跳过 scout+review，`scouted` 只跳过 scout）。换模型不影响复用。中断后重跑同一条命令即可续跑。
+- `contextFile: "INFO.md"`：上下文文件，相对项目根或绝对路径均可，内容完整传入（上限 `maxContextBytes`，默认 1 MiB，超出报错；文件缺失或不可读同样报错）。内容以带随机 nonce 的围栏放进 user 消息、不进 system 提示词，注入前脱敏。
 
 ## 5. 报告中的未覆盖文件
 
@@ -89,7 +89,7 @@ start_audit({ root: "<项目路径>", models: { scout, reviewer, fixer }, tokenB
 - `false-positive`：文件未变但 reviewer 不再报
 - `fixed`：文件在记录后已被改动，且 reviewer 不再报
 
-复核会消耗 token（按文件重新调用 reviewer）。`fixed` 只代表"文件变了且不再报"，是否真的修好仍需看 diff。
+匹配按 finding `id` 进行：reviewer 会回传原 id；没回传时要求类别、行号、标题完全一致，不做模糊匹配。输入（文件内容、findings、模型、提示版本）没变时重复复核直接读缓存，`cached` 计数且不消耗 token；文件或模型变了才会重新调用 reviewer。`fixed` 只代表"文件变了且不再报"，是否真的修好仍需看 diff。
 
 ## 6. 子模型能做什么
 

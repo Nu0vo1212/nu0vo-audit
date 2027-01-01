@@ -4,9 +4,17 @@ import type { AuditLogger } from '../logger.ts';
 import type { Budget } from '../scheduler/budget.ts';
 import type { Semaphore } from '../scheduler/semaphore.ts';
 import type { Backoff } from '../scheduler/backoff.ts';
+import crypto from 'node:crypto';
 import { runAgentLoop } from './loop.ts';
 import { PROMPT_VERSION, scoutSystemPrompt, reviewerSystemPrompt, fixerSystemPrompt, scoutUserContent, reviewerUserContent, fixerUserContent } from './prompts.ts';
 import { sha256 } from '../approval/hash.ts';
+
+/** Per-call boundary token for the context data block. */
+function contextNonce(): string {
+  return crypto.randomBytes(8).toString('hex');
+}
+
+const FINDING_ID_RE = /^finding_[0-9a-f]{16}$/;
 
 export interface AgentRuntime {
   auditId: string;
@@ -105,7 +113,8 @@ export function parseFindings(text: string, file: string, role: Role, model: str
       reviewedBy: role === 'reviewer' ? model : undefined,
       status: 'open',
     };
-    f.id = 'f_' + sha256(`${f.file}:${f.line ?? 0}:${f.category}:${f.title}`).slice(0, 12);
+    const givenId = typeof o.id === 'string' && FINDING_ID_RE.test(o.id) ? o.id : '';
+    f.id = givenId || 'f_' + sha256(`${f.file}:${f.line ?? 0}:${f.category}:${f.title}`).slice(0, 12);
     out.push(f);
   }
   return out;
@@ -147,8 +156,8 @@ export async function runScout(
 ): Promise<Finding[]> {
   const { provider, ref } = resolveProvider(rt, 'scout');
   const res = await runAgentLoop({
-    systemPrompt: scoutSystemPrompt(rt.repoContext),
-    userContent: scoutUserContent(file, content),
+    systemPrompt: scoutSystemPrompt(),
+    userContent: scoutUserContent(file, content, rt.repoContext, contextNonce()),
     signal: rt.signal,
     deps: {
       provider,
@@ -176,8 +185,8 @@ export async function runReviewer(
 ): Promise<Finding[]> {
   const { provider, ref } = resolveProvider(rt, 'reviewer');
   const res = await runAgentLoop({
-    systemPrompt: reviewerSystemPrompt(rt.repoContext),
-    userContent: reviewerUserContent(file, JSON.stringify(scoutFindings, null, 2), content),
+    systemPrompt: reviewerSystemPrompt(),
+    userContent: reviewerUserContent(file, JSON.stringify(scoutFindings, null, 2), content, rt.repoContext, contextNonce()),
     signal: rt.signal,
     deps: {
       provider,

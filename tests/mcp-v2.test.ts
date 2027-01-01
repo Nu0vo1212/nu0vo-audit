@@ -62,7 +62,7 @@ test('MCP exposes revalidate and export_report and rejects a bad scope', async (
     assert.equal(exported.report.auditId, auditId);
 
     const rev = await callTool(server, 'revalidate', { auditId });
-    assert.deepEqual(rev, { checked: 1, confirmed: 1, falsePositive: 0, fixed: 0, errors: 0 });
+    assert.deepEqual(rev, { checked: 1, confirmed: 1, falsePositive: 0, fixed: 0, cached: 0, errors: 0 });
 
     const findings = await callTool(server, 'get_findings', { auditId });
     assert.equal(findings.findings[0].verdict, 'confirmed');

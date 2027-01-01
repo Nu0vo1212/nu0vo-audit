@@ -26,6 +26,14 @@ export { PROMPT_VERSION } from './agents/prompts.ts';
 export { AuditLogger } from './logger.ts';
 export { computeFindingId, assignFindingIds, mergeFindingState } from './findings/id.ts';
 export { StateStore, loadProjectId } from './state/records.ts';
-export type { FileRecord, RunRecord, AnalysisEntry, RecordStage } from './state/records.ts';
-export { changedFiles, ScopeError } from './scope/diff.ts';
+export type {
+  FileRecord,
+  RunRecord,
+  AnalysisEntry,
+  RecordStage,
+  SnapshotRecord,
+  RevalidateCacheEntry,
+} from './state/records.ts';
+export { changedFiles, resolveScope, ScopeError } from './scope/diff.ts';
+export type { ScopeResolution, ScopeSource, SnapshotSource } from './scope/diff.ts';
 export { renderMarkdownReport } from './report/markdown.ts';
