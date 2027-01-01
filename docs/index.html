@@ -593,7 +593,7 @@ npm test            # node --test</code></pre>
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/></svg>
     <div>
       <strong>未测 / 未覆盖（如实说明）</strong>
-      <p>官方 OpenAI / Anthropic 真实服务、流式响应、真实限流头；Claude Code / Cursor 等真实 MCP harness 接入；POSIX 进程组强杀分支（Linux/macOS 实跑）；交互式命令（如 Read-Host）；万级文件性能；高熵脱敏；MCP HTTP/SSE。</p>
+      <p>万级文件性能；高熵脱敏；符号链接测试在无权限环境会跳过；并发调度只在假模型下验证。</p>
     </div>
   </div>
 </section>
@@ -601,17 +601,34 @@ npm test            # node --test</code></pre>
 <!-- ============ Limits ============ -->
 <section class="page" id="page-limits" hidden>
   <h1>当前限制</h1>
+  <h2>未验证 / 未覆盖</h2>
   <ul>
-    <li><strong>真实服务覆盖有限</strong>：官方 OpenAI / Anthropic 服务未用官方密钥调用；只验证了 OpenAI 兼容第三方端点与本地 HTTP mock。</li>
-    <li><strong>真实 harness 集成</strong>：未在 Claude Code、Cursor 等真实 MCP 客户端里做端到端接入；只做了 MCP 协议级测试与真实 stdio 子进程测试。</li>
-    <li><strong>命令执行</strong>：Windows + pwsh 7 已覆盖退出码、stderr、多行输出、64KB 截断、超时、子进程持有管道不挂起、cwd、环境变量剔除。POSIX 进程组强杀分支未在 Linux/macOS 实跑；需要交互输入的命令未测。</li>
-    <li><strong>性能</strong>：万级文件的大仓库未做压测。</li>
-    <li><strong>限流退避端到端</strong>：<code>Backoff</code> 有单元测试，但未在真实 429 响应下跑完整审计。</li>
-    <li><strong>脱敏</strong>：只覆盖常见已知格式；高熵随机字符串检测未实现；脱敏的误报/漏报未评估。</li>
-    <li><strong>命令撤销</strong>：<code>revert</code> 只支持文件写入撤销，已执行的命令无法撤销。</li>
-    <li><strong>传输方式</strong>：MCP 只实现了 stdio，HTTP/SSE 未实现。</li>
-    <li><strong>预算估算</strong>：每个文件固定按 500 token 预估（含预留机制），不是按真实 token 精确计算。</li>
-    <li><strong>取舍保留</strong>：<code>fake</code> provider 在内存中保留全部请求（测试断言依赖）；<code>resolveInRoot</code> 返回词法路径后再做 fs 操作的 TOCTOU 窗口。</li>
+    <li><strong>性能未压测</strong>：万级文件的大仓库没有压测。</li>
+    <li><strong>限流退避未端到端</strong>：<code>Backoff</code> 只有单元测试，没有在真实 429 响应下跑完一次审计。</li>
+    <li><strong>脱敏覆盖有限</strong>：只覆盖常见已知格式；高熵随机字符串检测未实现；脱敏的误报/漏报没有评估过。</li>
+    <li><strong>传输只有 stdio</strong>：HTTP / SSE 未实现。</li>
+    <li><strong>符号链接测试会跳过</strong>：在无法创建符号链接的环境（权限不足）提前返回，不报错。</li>
+    <li><strong>并发调度验证有限</strong>：并发/预算逻辑只在假模型下验证，没有在真实网络抖动下验证。</li>
+  </ul>
+
+  <h2>新能力带来的限制</h2>
+  <ul>
+    <li><strong>复核有成本且依赖模型判断</strong>：<code>revalidate</code> 按文件重新调用 reviewer，消耗 token；结论取决于 reviewer；标题被改写时按“同类别 + 同行号 ±2”兜底匹配，可能错配。</li>
+    <li><strong>resume 有条件</strong>：只复用文件哈希与模型都一致的记录；换模型或改文件就重新扫描。</li>
+    <li><strong>范围依赖 git</strong>：<code>working</code> / <code>ref</code> 需要目标目录是 git 仓库且 <code>git</code> 可用，否则审计直接 <code>failed</code>（不会退化成全量扫描）。</li>
+    <li><strong>上下文文件受限</strong>：<code>contextFile</code> 必须在项目根内、不超过 64KB，读入后还会截断到 20,000 字符；越界 / 过大 / 不可读直接忽略并记日志。</li>
+    <li><strong>历史记录会截断</strong>：每文件记录的 <code>history</code> 只保留最近 50 条（追加写入但会截尾）。</li>
+    <li><strong>上下文隔离不是强约束</strong>：<code>contextFile</code> 以 DATA 身份注入提示词，属于提示词层面的隔离，模型仍可能被其中内容误导。</li>
+  </ul>
+
+  <h2>硬性上限与已知取舍</h2>
+  <ul>
+    <li><strong>单文件上限</strong>：超过 <code>maxFileBytes</code>（默认 512KB）的文件跳过，标记 <code>too-large</code>。</li>
+    <li><strong>命令输出截断</strong>：64KB，超出标记 <code>truncated</code>。</li>
+    <li><strong>MCP 单行上限</strong>：stdin 一行最大 4MB，超长丢弃并返回 <code>-32700 line too long</code>。</li>
+    <li><strong>MCP 并发上限</strong>：在途请求最多 64，超出返回 <code>-32000</code>。</li>
+    <li><strong>单 agent 步数</strong>：<code>maxStepsPerAgent</code> 默认 12，<code>maxFixFindings</code> 默认 10，<code>tokenBudget</code> 默认 200000（<code>0</code> 为不限）——可调，但超限即停止。</li>
+    <li><strong>已知取舍（保留未改）</strong>：<code>fake</code> provider 在内存中保留全部请求（测试断言依赖）；<code>resolveInRoot</code> 返回词法路径后再做文件操作，存在 TOCTOU 窗口。</li>
   </ul>
 
   <h2>许可证</h2>
