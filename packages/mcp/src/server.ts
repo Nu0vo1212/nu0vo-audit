@@ -19,7 +19,7 @@ export interface McpResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
-const SERVER_INFO = { name: 'nu0vo-audit-mcp', version: '0.2.0' };
+const SERVER_INFO = { name: 'nu0vo-audit-mcp', version: '0.1.0' };
 const DEFAULT_PROTOCOL = '2024-11-05';
 
 const SKILL_PATH = path.resolve(fileURLToPath(new URL('../../../SKILL.md', import.meta.url)));

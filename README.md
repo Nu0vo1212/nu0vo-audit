@@ -5,7 +5,7 @@
 </div>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.2.0-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.1.0-blue" alt="Version">
   <img src="https://img.shields.io/badge/node-%3E%3D22.18-brightgreen" alt="Node">
   <img src="https://img.shields.io/badge/protocol-MCP%20stdio-orange" alt="Protocol">
   <img src="https://img.shields.io/badge/tests-89%20passing-success" alt="Tests">
@@ -123,7 +123,7 @@ pending ──reject──► rejected                              approved
 
 ```powershell
 npm pack                            # 自动执行 prepack 构建 dist/
-npm install -g .\nu0vo-audit-0.2.0.tgz
+npm install -g .\nu0vo-audit-0.1.0.tgz
 nu0vo-audit-mcp                     # 启动 MCP 服务（stdio）
 ```
 
