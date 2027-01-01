@@ -413,7 +413,7 @@ npm test            # node --test
 本项目采用 [Apache License 2.0](LICENSE) 版权声明见 [NOTICE](NOTICE)
 
 ```
-Copyright 2026 Nu0vo
+Copyright 2027 Nu0vo
 ```
 
 ---

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 — 2026-12-30
+## 0.1.0 — 2027-01-01
 
 First release. Licensed under Apache-2.0.
 
