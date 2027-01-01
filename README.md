@@ -20,6 +20,8 @@ Nu0vo Security Audit 是一个**调度子模型做代码安全审计和修复**�
 
 核心是一个 TypeScript 库（`packages/core`），外加一个基于它的 MCP 服务（`packages/mcp`）：任意支持 MCP 的 harness 都可以直接调用。仓库名与包名均为 `nu0vo-audit`。
 
+📖 在线文档：<https://nu0vo1212.github.io/nu0vo-audit/>
+
 **零运行时依赖**：只用 Node.js 内置模块，Node ≥ 22.18 可直接运行 TypeScript，不需要安装任何依赖。
 
 ## 核心特性
