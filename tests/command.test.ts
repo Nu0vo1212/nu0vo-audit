@@ -114,7 +114,12 @@ test('runPwsh: cwd is the requested directory', async () => {
     const sub = path.join(root, 'sub');
     fs.mkdirSync(sub, { recursive: true });
     const r = await runPwsh('(Get-Location).Path', sub, 30_000, process.env);
-    assert.equal(fs.realpathSync(r.stdout.trim()).toLowerCase(), fs.realpathSync(sub).toLowerCase());
+    // realpathSync.native expands Windows 8.3 short names (RUNNER~1) so the
+    // comparison holds on GitHub runners whose TEMP uses a short name.
+    assert.equal(
+      fs.realpathSync.native(r.stdout.trim()).toLowerCase(),
+      fs.realpathSync.native(sub).toLowerCase(),
+    );
   } finally {
     cleanup(root);
   }

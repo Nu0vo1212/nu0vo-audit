@@ -8,5 +8,6 @@ dist/
 *.key
 coverage/
 .secrets/
+*.git-credentials
 
 *.tgz

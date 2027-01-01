@@ -80,8 +80,11 @@ export class ApprovalQueue {
     const decision = new Promise<ApprovalDecision>((resolve) => {
       this.waiters.set(id, resolve);
     });
+    // Keep the timer ref'd: an unref'd timer lets the event loop drain while a
+    // caller is still awaiting `decision` (Node 22 test runner then aborts with
+    // "Promise resolution is still pending"). resolveDecision clears it on every
+    // approve/reject/cancel/expire path, so nothing lingers after a decision.
     const timer = setTimeout(() => this.expire(id), this.timeoutMs);
-    if (typeof (timer as any).unref === 'function') (timer as any).unref();
     this.timers.set(id, timer);
 
     this.logger.log('approval_requested', {
