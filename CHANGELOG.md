@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.1.1 — 2027-01-02
+## 0.1.3 — 2027-01-02
+
+> 0.1.1 and 0.1.2 are already occupied on npm by earlier builds; this release is published as 0.1.3.
 
 - `core`: approved commands run through PowerShell 7 wherever `pwsh` is installed — it is required on Windows — and fall back to the POSIX `/bin/sh -c` on Linux/macOS hosts that ship no PowerShell; `payload.shell` records which shell runs the command (`pwsh` / `sh`), `commandShell()` is exported, and `NU0VO_COMMAND_SHELL=pwsh|sh` overrides the detection
 - `tests`: PowerShell-syntax command cases are skipped where only `/bin/sh` is available, and the sh fallback has its own cases (exit code, stderr, head + tail truncation with full spill, timeout kill, cwd, `Applier` end to end); CI runs the suite a second time on Linux with `NU0VO_COMMAND_SHELL=sh` — 168 tests total

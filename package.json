@@ -1,6 +1,6 @@
 {
   "name": "nu0vo-audit",
-  "version": "0.1.1",
+  "version": "0.1.3",
   "description": "Nu0vo Security Audit — Sub-agents audit. Your main agent approves.",
   "license": "Apache-2.0",
   "type": "module",
