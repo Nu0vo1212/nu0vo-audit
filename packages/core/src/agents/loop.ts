@@ -1,5 +1,5 @@
 import type { ChatMessage, ModelResponse, Provider, ToolSchema, Usage } from '../types.ts';
-import { BudgetExhaustedError } from '../provider/provider.ts';
+import { BudgetExhaustedError, isUpstreamRejection } from '../provider/provider.ts';
 import type { Budget } from '../scheduler/budget.ts';
 import type { Semaphore } from '../scheduler/semaphore.ts';
 import type { Backoff } from '../scheduler/backoff.ts';
@@ -18,6 +18,8 @@ export interface LoopDeps {
   maxSteps: number;
   /** Tool calls allowed in this agent; once spent the model is called with no tools. */
   maxToolCalls?: number;
+  /** Other model to use when the primary deterministically rejects the request. */
+  fallback?: { provider: Provider; model: string };
   toolContext: ToolContext;
   onUsage?: (u: Usage) => void;
   logger: AuditLogger;
@@ -42,6 +44,37 @@ export async function runAgentLoop(opts: {
   ];
 
   const total: Usage = { input: 0, output: 0, cachedInput: 0 };
+  let usedModel = deps.model;
+  const callModel = async (msgs: ChatMessage[], tools: ToolSchema[]): Promise<ModelResponse> => {
+    try {
+      return await deps.provider.chat({
+        model: usedModel,
+        messages: msgs,
+        tools,
+        promptCacheKey: deps.promptCacheKey,
+        signal: opts.signal,
+      });
+    } catch (e) {
+      if (deps.fallback && isUpstreamRejection(e)) {
+        deps.logger.log('model_fallback', {
+          agentId: deps.toolContext.agentId,
+          role: deps.toolContext.role,
+          from: usedModel,
+          to: deps.fallback.model,
+          error: (e as Error).message.slice(0, 200),
+        });
+        usedModel = deps.fallback.model;
+        return await deps.fallback.provider.chat({
+          model: usedModel,
+          messages: msgs,
+          tools,
+          promptCacheKey: deps.promptCacheKey,
+          signal: opts.signal,
+        });
+      }
+      throw e;
+    }
+  };
   const allowedTools = new Set(deps.tools.map((t) => t.name));
   const maxToolCalls = deps.maxToolCalls ?? Number.POSITIVE_INFINITY;
   const seenCalls = new Set<string>();
@@ -63,18 +96,7 @@ export async function runAgentLoop(opts: {
     const release = await deps.semaphore.acquire();
     let resp: ModelResponse;
     try {
-      resp = await deps.backoff.run(
-        () =>
-          deps.provider.chat({
-            model: deps.model,
-            messages,
-            tools: offeredTools,
-            promptCacheKey: deps.promptCacheKey,
-            signal: opts.signal,
-          }),
-        undefined,
-        opts.signal,
-      );
+      resp = await deps.backoff.run(() => callModel(messages, offeredTools), undefined, opts.signal);
     } finally {
       release();
     }
@@ -175,18 +197,16 @@ export async function runAgentLoop(opts: {
     try {
       resp = await deps.backoff.run(
         () =>
-          deps.provider.chat({
-            model: deps.model,
-            messages: [
+          callModel(
+            [
               ...messages,
               {
                 role: 'user',
                 content: 'STEP LIMIT REACHED. Do not call any more tools. Reply now with your final answer only.',
               },
             ],
-            promptCacheKey: deps.promptCacheKey,
-            signal: opts.signal,
-          }),
+            [],
+          ),
         undefined,
         opts.signal,
       );

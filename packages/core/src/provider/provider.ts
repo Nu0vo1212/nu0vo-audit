@@ -24,6 +24,17 @@ export class ProviderError extends Error {
   }
 }
 
+/**
+ * True when the upstream deterministically rejected the request body itself
+ * (not a transient outage): the same request will fail again with the same
+ * model, so retrying means falling back to another model.
+ */
+export function isUpstreamRejection(e: unknown): boolean {
+  if (!(e instanceof ProviderError)) return false;
+  if (e.status !== 400 && e.status !== 502) return false;
+  return /Invalid request parameters|"code"\s*:\s*11133|\\?"code\\?":\s*11133/i.test(e.message);
+}
+
 export class BudgetExhaustedError extends Error {
   constructor(message = 'token budget exhausted') {
     super(message);

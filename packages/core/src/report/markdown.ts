@@ -44,6 +44,19 @@ function findingBlock(f: Finding, index: number): string {
   return lines.join('\n');
 }
 
+function confidenceTiers(findings: Finding[]): { high: number; medium: number; low: number } {
+  let high = 0;
+  let medium = 0;
+  let low = 0;
+  for (const f of findings) {
+    const c = typeof f.confidence === 'number' ? f.confidence : 0.5;
+    if (c >= 0.8) high++;
+    else if (c >= 0.6) medium++;
+    else low++;
+  }
+  return { high, medium, low };
+}
+
 /** Render an audit report as markdown (summary + per-finding details). */
 export function renderMarkdownReport(report: AuditReport): string {
   const out: string[] = [];
@@ -68,6 +81,15 @@ export function renderMarkdownReport(report: AuditReport): string {
   if (report.error) out.push(`- error: ${cell(report.error)}`);
   out.push('');
 
+  const tiers = confidenceTiers(report.findings);
+  out.push('## Confidence tiers');
+  out.push('');
+  out.push('| tier | confidence | count |');
+  out.push('|---|---|---|');
+  out.push(`| high | >= 0.8 | ${tiers.high} |`);
+  out.push(`| medium | 0.6 - 0.8 | ${tiers.medium} |`);
+  out.push(`| low | < 0.6 | ${tiers.low} |`);
+  out.push('');
   out.push(`## Findings (${report.findings.length})`);
   out.push('');
   if (report.findings.length === 0) {

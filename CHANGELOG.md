@@ -45,5 +45,9 @@ First release. Licensed under Apache-2.0.
 - `core`: `auditMode: 'scan'` — one tool-less scout pass per file, no reviewer and no fixer, for covering a whole repository cheaply before a deep audit of the modules that matter. `full` stays the default.
 - `core`: efficiency and robustness — scout/reviewer prompts now say the file is already in the prompt and cap `search` use; a repeated identical tool call inside one agent is short-circuited (`tool_repeat`); `maxToolCallsPerAgent` (default 12) closes the tool list once spent so the model must answer.
 - SKILL.md: section 4.3 describes the two-phase workflow (batch scan → per-module deep audit). 6 new tests (`tests/scan-mode.test.ts`), 155 total.
+- `core`: severity rubric and confidence rules in the scout/reviewer prompts (prompt v6) — injections must trace an attacker-controlled source to an unsanitised sink; weak randomness / weak hash / insecure cookie on tokens, passwords or sessions is at least `high`; confidence 0-1 with 0.8 / 0.6 tiers.
+- `core`: `fallback` model per role — when the upstream deterministically rejects a request (400/502 `Invalid request parameters`) the same request is re-sent once to the fallback model and logged as `model_fallback`.
+- `core`: `revalidate()` now runs one task per file (bounded by `concurrency`) instead of walking files serially; the markdown report gains a Confidence tiers table.
+- 4 new tests (`tests/quality-2027.test.ts`), 159 total.
 - Docs: the "unverified / uncovered" caveat list is gone from README, docs/TESTING.md and the docs site.
 - Docs: tool table lists all 15 MCP tools, harness examples point at `dist/mcp/src/index.js`, polling guidance names `completed` / `failed` / `cancelled`, config tables include `maxContextBytes` and `maxCommandOutputBytes`.; Chinese copy uses spaces instead of commas and periods; the protocol badge mentions HTTP/SSE alongside stdio.

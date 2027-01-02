@@ -134,6 +134,13 @@ export function parseFindings(text: string, file: string, role: Role, model: str
   return out;
 }
 
+function resolveFallback(rt: AgentRuntime, ref: ModelRef): { provider: Provider; model: string } | undefined {
+  if (!ref.fallback) return undefined;
+  const provider = rt.providers[ref.fallback.provider];
+  if (!provider) return undefined;
+  return { provider, model: ref.fallback.model };
+}
+
 function resolveProvider(rt: AgentRuntime, role: Role): { provider: Provider; ref: ModelRef } {
   const ref = rt.models[role];
   const provider = rt.providers[ref.provider];
@@ -187,6 +194,7 @@ export async function runScout(
     deps: {
       provider,
       model: ref.model,
+      fallback: resolveFallback(rt, ref),
       tools: offered,
       maxToolCalls: rt.maxToolCalls,
       promptCacheKey: `nu0vo:scout:${PROMPT_VERSION}`,
@@ -226,6 +234,7 @@ export async function runReviewer(
     deps: {
       provider,
       model: ref.model,
+      fallback: resolveFallback(rt, ref),
       tools: rt.tools,
       maxToolCalls: rt.maxToolCalls,
       promptCacheKey: `nu0vo:reviewer:${PROMPT_VERSION}`,
@@ -268,6 +277,7 @@ export async function runFixer(
     deps: {
       provider,
       model: ref.model,
+      fallback: resolveFallback(rt, ref),
       tools: extra?.window
         ? [...rt.tools.filter((t) => t.name !== 'request_write_file'), PATCH_TOOL_SCHEMA]
         : rt.tools.some((t) => t.name === 'request_patch_file')

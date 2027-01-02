@@ -1420,12 +1420,14 @@ export class AuditRun {
     let cached = 0;
     let errors = 0;
 
-    for (const [file, list] of byFile) {
-      if (this.cancelled) break;
+    // one task per file; the model semaphore caps how many run at once
+    await Promise.all(
+      [...byFile.entries()].map(async ([file, list]) => {
+      if (this.cancelled) return;
       const content = this.readFileForModel(file);
       if (content === null) {
         errors++;
-        continue;
+        return;
       }
       const currentHash = this.hashOfFile(file);
       const key = this.revalidateKey(file, list, currentHash);
@@ -1439,7 +1441,7 @@ export class AuditRun {
         if (!this.budget.canSpend(500)) {
           this.addSkipped({ file, reason: 'budget', detail: 'revalidate' });
           errors++;
-          continue;
+          return;
         }
         this.budget.reserve(500);
         try {
@@ -1454,14 +1456,14 @@ export class AuditRun {
             results,
           });
         } catch (e) {
-          if (this.cancelled) break;
+          if (this.cancelled) return;
           errors++;
           if (e instanceof BudgetExhaustedError) {
             this.addSkipped({ file, reason: 'budget', detail: 'revalidate' });
           } else {
             this.logger.log('revalidate_error', { file, error: (e as Error).message });
           }
-          continue;
+          return;
         } finally {
           this.budget.release(500);
         }
@@ -1469,7 +1471,7 @@ export class AuditRun {
 
       if (!results) {
         errors++;
-        continue;
+        return;
       }
       const byId = new Map(results.map((r) => [r.id, r]));
       for (const f of list) {
@@ -1495,7 +1497,8 @@ export class AuditRun {
       }
       this.recordStage(file, 'reviewed', list);
       this.logger.log('revalidate_done', { file, findings: list.length, cached: Boolean(hit) });
-    }
+      }),
+    );
 
     this.logger.log('revalidate_finished', {
       checked: targets.length,

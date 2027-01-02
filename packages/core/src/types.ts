@@ -6,6 +6,11 @@ export type Severity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 export interface ModelRef {
   provider: string;
   model: string;
+  /**
+   * Used when the primary model deterministically rejects a request (upstream
+   * 400/502 "Invalid request parameters"). Same request, same prompt, other model.
+   */
+  fallback?: ModelRef;
 }
 
 export interface Usage {

@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/version-0.1.0-blue" alt="Version">
   <img src="https://img.shields.io/badge/node-%3E%3D22.18-brightgreen" alt="Node">
   <img src="https://img.shields.io/badge/protocol-MCP%20stdio%20%2B%20HTTP-orange" alt="Protocol">
-  <img src="https://img.shields.io/badge/tests-155%20passing-success" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-159%20passing-success" alt="Tests">
   <img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="License">
 </p>
 
@@ -58,6 +58,12 @@ models: {
 }
 ```
 
+任一角色都可以再挂一个 `fallback` 模型 主模型被上游确定性拒绝（`400/502` 且报文是 `Invalid request parameters`）时 同一个请求换 `fallback` 重发一次 日志记 `model_fallback`
+
+```ts
+scout: { provider: 'openai', model: 'glm-5.3-flash', fallback: { provider: 'openai', model: 'hy4flash' } }
+```
+
 ### 审批机制
 
 - 申请必须带**完整 unified diff** 或**完整命令原文**；主模型依据原文判断 子模型写的 `reason` 只作参考
@@ -98,7 +104,8 @@ pending ──reject──► rejected                              approved
 - **运行记录** `<root>/.nu0vo/runs/<auditId>.json`：范围、覆盖、跳过、token、finding ID
 - **恢复（resume）**：`resume: true` 时 只要文件内容（哈希）没变就复用记录——`reviewed` 跳过 scout 与 review `scouted` 只跳过 scout；换模型不影响复用（原模型记在记录里 历史里追加一条 `resumed` 说明）
 - **范围（scope）**：`all`（默认）、`working`（未提交改动 + untracked）、`ref`（相对某个 git ref 的 diff 如 `origin/main`） 没有 git 时自动回退：每次完成的审计都会写一份文件哈希快照 `<root>/.nu0vo/snapshots/snap_*.json` `working` 对比最新快照 `ref` 可以直接写快照 id 或产出它的 auditId
-- **复核（revalidate）**：用 reviewer 重判已有 findings 按 finding ID 对齐（reviewer 回传 id；没回传时要求类别、行号、标题完全一致 不做模糊匹配） 给出 `confirmed` / `false-positive` / `fixed`（文件已变且不再报）三种结论 写回 finding 与记录 同样的输入（文件内容、findings、模型、提示版本）重复复核直接读缓存 `<root>/.nu0vo/revalidations/` 不调用模型
+- **严重级别与置信度**：提示词带一份判据表——注入类必须追到「攻击者可控来源 + 危险汇点 + 未净化」三件事 参数化查询、白名单分支、整数解析不算注入 弱随机 / 弱哈希 / 不安全 Cookie 用于令牌、密码、会话时至少 `high` confidence 0 到 1 分三档（`>= 0.8` 高、`0.6 - 0.8` 中、`< 0.6` 待复核）Markdown 报告开头单列一张 Confidence tiers 表
+- **复核（revalidate）**：按文件并发跑（受 `concurrency` 约束） 用 reviewer 重判已有 findings 按 finding ID 对齐（reviewer 回传 id；没回传时要求类别、行号、标题完全一致 不做模糊匹配） 给出 `confirmed` / `false-positive` / `fixed`（文件已变且不再报）三种结论 写回 finding 与记录 同样的输入（文件内容、findings、模型、提示版本）重复复核直接读缓存 `<root>/.nu0vo/revalidations/` 不调用模型
 - **导出（export_report）**：Markdown 或 JSON 报告写到 `<root>/.nu0vo/reports/<auditId>.md|.json`
 - **项目上下文**：`contextFile` 可以是相对路径或绝对路径（项目外也读） 内容完整传入不截断（上限 `maxContextBytes` 默认 1 MiB 超出直接报错）；文件缺失或不可读同样报错 不静默忽略 内容以带随机 nonce 的 `--- BEGIN PROJECT CONTEXT [nonce] ---` 围栏放进 **user 消息**（不进 system 提示词） 注入前脱敏、剥离控制字符、拆掉伪造的围栏标记 并计入缓存键
 
@@ -298,7 +305,7 @@ node dist/mcp/src/index.js           # 起 MCP 服务后由主模型按上文工
 |---|---|---|
 | `projectRoot` | 必填 | 审计根目录 所有路径限定于此 |
 | `providers` | — | provider 配置表（`openai-compat` / `anthropic` / `fake`） |
-| `models` | — | `scout` / `reviewer` / `fixer` 的模型引用 |
+| `models` | — | `scout` / `reviewer` / `fixer` 的模型引用 每项可带 `fallback` |
 | `concurrency` | `4` | 并发模型调用上限 |
 | `maxStepsPerAgent` | `20` | 单个子模型循环步数上限 |
 | `maxToolCallsPerAgent` | `12` | 单个子代理的工具调用上限 用完后模型被要求直接作答 |
@@ -355,7 +362,7 @@ nu0vo-audit/
 │   ├── core/src/         # provider、沙盒、审批、调度、风险排序、缓存、agent loop、编排
 │   └── mcp/src/          # MCP 服务：stdio JSON-RPC 与 HTTP/SSE 两种传输
 ├── dist/                 # npm run build 产物（发布包入口）
-└── tests/                # 155 项测试
+└── tests/                # 159 项测试
 ```
 
 ## 测试与质量
@@ -365,7 +372,7 @@ npm run typecheck   # tsc --noEmit
 npm test            # node --test
 ```
 
-本次结果：**类型检查 0 错误 155 项测试通过 0 失败**（Windows 11 + Node 24.19.0） CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令
+本次结果：**类型检查 0 错误 159 项测试通过 0 失败**（Windows 11 + Node 24.19.0） CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令
 
 覆盖：
 

@@ -130,6 +130,8 @@ start_audit({ root: "<项目路径>", models: { scout, reviewer, fixer }, tokenB
 
 两个模式都可用 `maxToolCallsPerAgent`（默认 12）限制每个子代理的工具调用次数 用完后模型会被要求直接作答 不会无限搜索 scan 模式报告的 `mode` 字段为 `scan`
 
+scan 出来的发现是 scout 级 定级可能偏高或偏低 正式结论前用 `revalidate({ auditId })` 复核一遍 按文件并发跑 每条 finding 得到 `confirmed` / `false-positive` / `fixed` `confirmed` 会写回复核后的 severity 与 confidence 报告开头的 Confidence tiers 表按 `>= 0.8` / `0.6 - 0.8` / `< 0.6` 三档计数 低置信的先看 高置信的可以直接引用
+
 ## 5. 报告中的未覆盖文件
 
 `get_findings` 返回的 `skipped` 与 `get_report` 的 `skipped` 会列出因以下原因未审计的文件：

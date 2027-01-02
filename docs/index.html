@@ -101,7 +101,7 @@
   </div>
 
   <div class="stats">
-    <div class="stat reveal" data-count="155"><div class="stat-value">155</div><div class="stat-label">自动化测试</div></div>
+    <div class="stat reveal" data-count="159"><div class="stat-value">159</div><div class="stat-label">自动化测试</div></div>
     <div class="stat reveal" data-count="15"><div class="stat-value">15</div><div class="stat-label">MCP 工具</div></div>
     <div class="stat reveal" data-count="4"><div class="stat-value">4</div><div class="stat-label">子模型工具</div></div>
     <div class="stat reveal" data-count="0"><div class="stat-value">0</div><div class="stat-label">运行时依赖</div></div>
@@ -457,7 +457,7 @@ pending ──reject──► rejected                              approved
       <tbody>
         <tr><td><code>projectRoot</code></td><td>必填</td><td>审计根目录 所有路径限定于此</td></tr>
         <tr><td><code>providers</code></td><td>—</td><td>provider 配置表（<code>openai-compat</code> /<code>anthropic</code> /<code>fake</code>）</td></tr>
-        <tr><td><code>models</code></td><td>—</td><td><code>scout</code> /<code>reviewer</code> /<code>fixer</code> 的模型引用</td></tr>
+        <tr><td><code>models</code></td><td>—</td><td><code>scout</code> / <code>reviewer</code> / <code>fixer</code> 的模型引用 每项可带 <code>fallback</code> 上游确定性拒绝时换模型重发</td></tr>
         <tr><td><code>concurrency</code></td><td><code>4</code></td><td>并发模型调用上限</td></tr>
         <tr><td><code>maxStepsPerAgent</code></td><td><code>20</code></td><td>单个子模型循环步数上限</td></tr>
       <tr><td><code>maxToolCallsPerAgent</code></td><td><code>12</code></td><td>单个子代理工具调用上限 用完后模型被要求直接作答</td></tr>
@@ -630,7 +630,7 @@ audit.exportJson()       // → { path: "&lt;root&gt;/.nu0vo/reports/&lt;auditId
   <pre><code class="language-powershell">npm run typecheck   # tsc --noEmit
 npm test            # node --test</code></pre>
 
-  <p>本次结果：<strong>类型检查 0 错误 155 项测试通过 0 失败</strong>（Windows 11 + Node 24.19.0） CI（<code>.github/workflows/ci.yml</code>）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令</p>
+  <p>本次结果：<strong>类型检查 0 错误 159 项测试通过 0 失败</strong>（Windows 11 + Node 24.19.0） CI（<code>.github/workflows/ci.yml</code>）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令</p>
 
   <h2>覆盖</h2>
   <ul>
