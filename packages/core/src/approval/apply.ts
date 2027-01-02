@@ -152,9 +152,43 @@ export interface RunOptions {
   /** Paths as shown to the model (relative to the project root). */
   stdoutLabel?: string;
   stderrLabel?: string;
+  /** Force a shell instead of auto-detecting (tests, NU0VO_COMMAND_SHELL). */
+  shell?: CommandShell;
 }
 
-/** Run a command through PowerShell 7 only. Never rewrites the command text. */
+/** Shell that executes approved commands. */
+export type CommandShell = 'pwsh' | 'sh';
+
+/** True when an executable named `name` sits on PATH and can be run. */
+function executableOnPath(name: string): boolean {
+  const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    const candidate = path.join(dir, name);
+    try {
+      if (!fs.statSync(candidate).isFile()) continue;
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return true;
+    } catch {
+      // keep looking
+    }
+  }
+  return false;
+}
+
+/**
+ * Shell used for approved commands: PowerShell 7 (`pwsh`) wherever it is
+ * installed — it is required on Windows — and the POSIX `/bin/sh` as the
+ * fallback on Linux/macOS hosts that ship no PowerShell. `NU0VO_COMMAND_SHELL`
+ * (`pwsh` or `sh`) overrides the detection.
+ */
+export function commandShell(): CommandShell {
+  const forced = process.env.NU0VO_COMMAND_SHELL;
+  if (forced === 'pwsh' || forced === 'sh') return forced;
+  if (process.platform !== 'win32' && !executableOnPath('pwsh')) return 'sh';
+  return 'pwsh';
+}
+
+/** Run a command through PowerShell 7, or /bin/sh where pwsh is absent on POSIX. Never rewrites the command text. */
 export function runPwsh(
   command: string,
   cwd: string,
@@ -163,7 +197,12 @@ export function runPwsh(
   opts: RunOptions = {},
 ): Promise<RunResult> {
   return new Promise((resolve) => {
-    const child = spawn('pwsh', ['-NoProfile', '-NonInteractive', '-Command', command], {
+    const shell = opts.shell ?? commandShell();
+    const [bin, argv]: [string, string[]] =
+      shell === 'sh'
+        ? ['/bin/sh', ['-c', command]]
+        : ['pwsh', ['-NoProfile', '-NonInteractive', '-Command', command]];
+    const child = spawn(bin, argv, {
       cwd,
       env,
       windowsHide: true,

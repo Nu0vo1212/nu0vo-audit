@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ApprovalQueue } from '../packages/core/src/approval/queue.ts';
-import { Applier } from '../packages/core/src/approval/apply.ts';
+import { Applier, commandShell } from '../packages/core/src/approval/apply.ts';
 import { fileHash, contentHashFor } from '../packages/core/src/approval/hash.ts';
 import { AuditLogger } from '../packages/core/src/logger.ts';
 import { unifiedDiff } from '../packages/core/src/diff.ts';
@@ -182,7 +182,7 @@ test('run_command request is executed only after approval, with original command
   }
 });
 
-test('an approved command that takes longer than the timeout is still approved', async () => {
+test('an approved command that takes longer than the timeout is still approved', { skip: commandShell() === 'sh' ? 'pwsh not installed: POSIX sh fallback is active' : false }, async () => {
   const root = makeTempProject({ 'hello.txt': 'hi\n' });
   try {
     // 50ms timeout: the timer would fire while pwsh is still running

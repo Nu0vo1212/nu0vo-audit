@@ -45,7 +45,7 @@
 2. **哈希绑定**：`approve` 必须原样回传 `list_pending` 里的 `contentHash` 不要自己计算、不要改写 哈希不符会被拒绝
 3. **文件可能已变**：申请后目标文件若被改过 批准会自动作废（`stale`） 需要子模型重新申请 看到 `stale` 就重新 `list_pending`
 4. **diff 最小化**：diff 应只包含修复所需改动 出现无关重写、删除安全逻辑、关闭校验、放宽权限、新增依赖等 直接 `reject`
-5. **命令审查**：命令必须是 `pwsh -NoProfile` 语义、工作目录在项目内、范围可控 出现以下情况直接 `reject`：访问项目外路径、修改系统配置、联网下载并执行、删除大量文件、提权、读取凭据/环境变量、反弹 shell、持久化
+5. **命令审查**：命令按 `pwsh -NoProfile -NonInteractive -Command` 语义（未安装 PowerShell 7 的 Linux/macOS 主机回退到 `/bin/sh -c` 语义 申请的 `payload.shell` 会写明是 `pwsh` 还是 `sh`）、工作目录在项目内、范围可控 出现以下情况直接 `reject`：访问项目外路径、修改系统配置、联网下载并执行、删除大量文件、提权、读取凭据/环境变量、反弹 shell、持久化
 6. **不确定就拒绝**：无法确认安全性的申请一律 `reject` 并在 `reason` 里说明
 7. **超时即拒绝**：超过 `approvalTimeoutMs` 未处理的申请自动按拒绝处理 子模型会收到 `expired`
 8. **不要代子模型批准**：你只通过 `approve`/`reject` 操作审批队列 不要用文件或命令手段直接修改子模型产物

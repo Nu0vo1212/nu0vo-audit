@@ -11,6 +11,7 @@ import type {
 import { openVerified, PathEscapeError, resolveInRoot, toPosix } from '../sandbox/path.ts';
 import { globMatch, isDenied, redact } from '../sandbox/redact.ts';
 import { fileHash } from '../approval/hash.ts';
+import { commandShell } from '../approval/apply.ts';
 import { unifiedDiff } from '../diff.ts';
 import type { ApprovalQueue } from '../approval/queue.ts';
 import type { AuditLogger } from '../logger.ts';
@@ -108,11 +109,11 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   {
     name: 'request_run_command',
     description:
-      'Submit a PowerShell 7 command request. The command is NOT executed until the main agent approves. Blocks until a decision is made.',
+      'Submit a shell command request (PowerShell 7 where it is installed, POSIX sh on hosts without pwsh). The command is NOT executed until the main agent approves. Blocks until a decision is made.',
     parameters: {
       type: 'object',
       properties: {
-        command: { type: 'string', description: 'Complete PowerShell 7 command text' },
+        command: { type: 'string', description: 'Complete command text for the shell named in the result (PowerShell 7 syntax, or POSIX sh where pwsh is absent)' },
         cwd: { type: 'string', description: 'Working directory relative to project root (default .)' },
         reason: { type: 'string', description: 'Why this command is needed (reference only)' },
         timeoutMs: { type: 'integer', description: 'Timeout in ms (default from config)' },
@@ -499,7 +500,7 @@ async function requestRunTool(args: Record<string, unknown>, ctx: ToolContext): 
     cwd: cwdRel,
     command,
     timeoutMs,
-    shell: 'pwsh',
+    shell: commandShell(),
   };
 
   const { decision } = await ctx.queue.submit({

@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { runPwsh, Applier } from '../packages/core/src/approval/apply.ts';
+import { runPwsh, Applier, commandShell } from '../packages/core/src/approval/apply.ts';
+
+// The PowerShell-syntax cases need pwsh; on POSIX hosts without it the runner falls back to /bin/sh and these are skipped.
+const pwshMissing = commandShell() === 'sh' ? 'pwsh not installed: POSIX sh fallback is active' : false;
+const posixOnly = process.platform === 'win32' ? 'POSIX only' : false;
 import { AuditLogger } from '../packages/core/src/logger.ts';
 import type { ApprovalRequest, RunCommandPayload } from '../packages/core/src/types.ts';
 import { cleanup, makeTempProject } from './helpers.ts';
@@ -34,7 +38,7 @@ function makeApplier(root: string, opts?: { scrubEnv?: boolean }) {
   return new Applier({ root, logger, ...opts });
 }
 
-test('runPwsh: non-zero exit code and stderr are captured', async () => {
+test('runPwsh: non-zero exit code and stderr are captured', { skip: pwshMissing }, async () => {
   const root = makeTempProject({ 'a.txt': 'x' });
   try {
     const r = await runPwsh("Write-Error 'boom'; exit 3", root, 30_000, process.env);
@@ -46,7 +50,7 @@ test('runPwsh: non-zero exit code and stderr are captured', async () => {
   }
 });
 
-test('runPwsh: multi-line stdout keeps order and newlines', async () => {
+test('runPwsh: multi-line stdout keeps order and newlines', { skip: pwshMissing }, async () => {
   const root = makeTempProject({ 'a.txt': 'x' });
   try {
     const r = await runPwsh("1..5 | ForEach-Object { \"line$_\" }", root, 30_000, process.env);
@@ -58,7 +62,7 @@ test('runPwsh: multi-line stdout keeps order and newlines', async () => {
   }
 });
 
-test('runPwsh: large output keeps the head and the tail, with an omission marker', async () => {
+test('runPwsh: large output keeps the head and the tail, with an omission marker', { skip: pwshMissing }, async () => {
   const root = makeTempProject({ 'a.txt': 'x' });
   try {
     const r = await runPwsh("1..5000 | ForEach-Object { 'x' * 100 }", root, 60_000, process.env);
@@ -76,7 +80,7 @@ test('runPwsh: large output keeps the head and the tail, with an omission marker
   }
 });
 
-test('runPwsh: the failing tail of a long output survives truncation', async () => {
+test('runPwsh: the failing tail of a long output survives truncation', { skip: pwshMissing }, async () => {
   const root = makeTempProject({ 'a.txt': 'x' });
   try {
     const cmd = "1..3000 | ForEach-Object { 'noise' * 40 }; Write-Output 'FINAL-ERROR-MARKER'; exit 3";
@@ -89,7 +93,7 @@ test('runPwsh: the failing tail of a long output survives truncation', async () 
   }
 });
 
-test('runPwsh: small output is not marked truncated', async () => {
+test('runPwsh: small output is not marked truncated', { skip: pwshMissing }, async () => {
   const root = makeTempProject({ 'a.txt': 'x' });
   try {
     const r = await runPwsh('Write-Output "hi"', root, 30_000, process.env);
@@ -100,7 +104,7 @@ test('runPwsh: small output is not marked truncated', async () => {
   }
 });
 
-test('runPwsh: timeout kills a sleeping pwsh and resolves', async () => {
+test('runPwsh: timeout kills a sleeping pwsh and resolves', { skip: pwshMissing }, async () => {
   const root = makeTempProject({ 'a.txt': 'x' });
   try {
     const t0 = Date.now();
@@ -125,7 +129,7 @@ test('runPwsh: timeout also kills child processes holding the pipe (no hang)', a
   }
 });
 
-test('runPwsh: cwd is the requested directory', async () => {
+test('runPwsh: cwd is the requested directory', { skip: pwshMissing }, async () => {
   const root = makeTempProject({ 'a.txt': 'x' });
   try {
     const sub = path.join(root, 'sub');
@@ -142,7 +146,7 @@ test('runPwsh: cwd is the requested directory', async () => {
   }
 });
 
-test('Applier: scrubEnv removes secret-looking env vars before running', async () => {
+test('Applier: scrubEnv removes secret-looking env vars before running', { skip: pwshMissing }, async () => {
   const root = makeTempProject({ 'a.txt': 'x' });
   const key = 'NU0VO_TEST_API_KEY';
   const keep = 'NU0VO_TEST_PLAIN';
@@ -161,7 +165,7 @@ test('Applier: scrubEnv removes secret-looking env vars before running', async (
   }
 });
 
-test('Applier: scrubEnv=false keeps env vars', async () => {
+test('Applier: scrubEnv=false keeps env vars', { skip: pwshMissing }, async () => {
   const root = makeTempProject({ 'a.txt': 'x' });
   const key = 'NU0VO_TEST_SECRET_TOKEN';
   process.env[key] = 'kept-value';
@@ -175,7 +179,7 @@ test('Applier: scrubEnv=false keeps env vars', async () => {
   }
 });
 
-test('Applier: run_command result is recorded and logged with exit code', async () => {
+test('Applier: run_command result is recorded and logged with exit code', { skip: pwshMissing }, async () => {
   const root = makeTempProject({ 'a.txt': 'x' });
   try {
     const applier = makeApplier(root);
@@ -189,7 +193,7 @@ test('Applier: run_command result is recorded and logged with exit code', async 
   }
 });
 
-test('runPwsh: full output is spilled to disk and named in the truncation marker', async () => {
+test('runPwsh: full output is spilled to disk and named in the truncation marker', { skip: pwshMissing }, async () => {
   const root = makeTempProject({ 'a.txt': 'x' });
   try {
     const outPath = path.join(root, '.nu0vo', 'commands', 'apr_1.stdout.log');
@@ -216,7 +220,7 @@ test('runPwsh: full output is spilled to disk and named in the truncation marker
   }
 });
 
-test('Applier: command output cap is configurable and the log path travels with the outcome', async () => {
+test('Applier: command output cap is configurable and the log path travels with the outcome', { skip: pwshMissing }, async () => {
   const root = makeTempProject({ 'a.txt': 'x' });
   try {
     const logger = new AuditLogger(path.join(root, '.nu0vo', 'logs', 't.jsonl'));
@@ -229,6 +233,107 @@ test('Applier: command output cap is configurable and the log path travels with 
     assert.ok(fs.existsSync(path.join(root, out.applied!.stdoutLog!)), 'log file exists in the project');
     assert.match(out.message, /output truncated/);
   } finally {
+    cleanup(root);
+  }
+});
+// ---------- POSIX sh fallback (hosts without PowerShell 7) ----------
+
+test('commandShell: NU0VO_COMMAND_SHELL forces the shell and the default is pwsh on Windows', () => {
+  const saved = process.env.NU0VO_COMMAND_SHELL;
+  try {
+    process.env.NU0VO_COMMAND_SHELL = 'sh';
+    assert.equal(commandShell(), 'sh');
+    process.env.NU0VO_COMMAND_SHELL = 'pwsh';
+    assert.equal(commandShell(), 'pwsh');
+    process.env.NU0VO_COMMAND_SHELL = 'cmd.exe';
+    assert.equal(commandShell(), process.platform === 'win32' ? 'pwsh' : commandShell());
+    delete process.env.NU0VO_COMMAND_SHELL;
+    if (process.platform === 'win32') assert.equal(commandShell(), 'pwsh');
+  } finally {
+    if (saved === undefined) delete process.env.NU0VO_COMMAND_SHELL;
+    else process.env.NU0VO_COMMAND_SHELL = saved;
+  }
+});
+
+test('sh fallback: small output, exit code and stderr are captured', { skip: posixOnly }, async () => {
+  const root = makeTempProject({ 'a.txt': 'x' });
+  try {
+    const ok = await runPwsh("printf 'a\\nb\\nc\\n'", root, 30_000, process.env, { shell: 'sh' });
+    assert.equal(ok.exitCode, 0);
+    assert.deepEqual(ok.stdout.trim().split(/\r?\n/), ['a', 'b', 'c']);
+    assert.equal(ok.truncated, false);
+    const bad = await runPwsh("echo boom >&2; exit 3", root, 30_000, process.env, { shell: 'sh' });
+    assert.equal(bad.exitCode, 3);
+    assert.match(bad.stderr, /boom/);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('sh fallback: large output keeps head and tail and spills the full stream', { skip: posixOnly }, async () => {
+  const root = makeTempProject({ 'a.txt': 'x' });
+  try {
+    const outPath = path.join(root, '.nu0vo', 'commands', 'apr_sh.stdout.log');
+    const errPath = path.join(root, '.nu0vo', 'commands', 'apr_sh.stderr.log');
+    const r = await runPwsh("head -c 200000 /dev/zero | tr '\\0' 'x'", root, 60_000, process.env, {
+      shell: 'sh',
+      outputCapBytes: 2048,
+      stdoutPath: outPath,
+      stderrPath: errPath,
+      stdoutLabel: '.nu0vo/commands/apr_sh.stdout.log',
+      stderrLabel: '.nu0vo/commands/apr_sh.stderr.log',
+    });
+    assert.equal(r.exitCode, 0);
+    assert.equal(r.truncated, true);
+    assert.match(r.stdout, /… \[\d+ bytes omitted/);
+    assert.ok(r.stdout.startsWith('x'.repeat(64)), 'head is kept');
+    assert.equal(r.stdoutLog, '.nu0vo/commands/apr_sh.stdout.log');
+    const spilled = fs.readFileSync(outPath, 'utf8');
+    assert.equal(spilled.length, 200000, 'every byte is on disk');
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('sh fallback: timeout kills the process group and resolves', { skip: posixOnly }, async () => {
+  const root = makeTempProject({ 'a.txt': 'x' });
+  try {
+    const t0 = Date.now();
+    const r = await runPwsh('sleep 30', root, 800, process.env, { shell: 'sh' });
+    assert.equal(r.timedOut, true);
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 8000, `sh fallback took ${elapsed}ms to time out`);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('sh fallback: cwd is the requested directory', { skip: posixOnly }, async () => {
+  const root = makeTempProject({ 'a.txt': 'x' });
+  try {
+    const sub = path.join(root, 'sub');
+    fs.mkdirSync(sub, { recursive: true });
+    const r = await runPwsh('pwd', sub, 30_000, process.env, { shell: 'sh' });
+    assert.equal(fs.realpathSync.native(r.stdout.trim()), fs.realpathSync.native(sub));
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('sh fallback: Applier runs through /bin/sh when NU0VO_COMMAND_SHELL=sh', { skip: posixOnly }, async () => {
+  const root = makeTempProject({ 'a.txt': 'x' });
+  const saved = process.env.NU0VO_COMMAND_SHELL;
+  process.env.NU0VO_COMMAND_SHELL = 'sh';
+  try {
+    const applier = makeApplier(root, { scrubEnv: true });
+    const out = await applier.apply(cmdRequest({ command: 'printf ok; exit 5' }));
+    assert.equal(out.kind, 'applied');
+    assert.equal(out.applied?.exitCode, 5);
+    assert.equal(out.applied?.stdout, 'ok');
+    assert.equal(out.message, 'command exited with 5');
+  } finally {
+    if (saved === undefined) delete process.env.NU0VO_COMMAND_SHELL;
+    else process.env.NU0VO_COMMAND_SHELL = saved;
     cleanup(root);
   }
 });

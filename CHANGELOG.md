@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 — 2027-01-02
+
+- `core`: approved commands run through PowerShell 7 wherever `pwsh` is installed — it is required on Windows — and fall back to the POSIX `/bin/sh -c` on Linux/macOS hosts that ship no PowerShell; `payload.shell` records which shell runs the command (`pwsh` / `sh`), `commandShell()` is exported, and `NU0VO_COMMAND_SHELL=pwsh|sh` overrides the detection
+- `tests`: PowerShell-syntax command cases are skipped where only `/bin/sh` is available, and the sh fallback has its own cases (exit code, stderr, head + tail truncation with full spill, timeout kill, cwd, `Applier` end to end); CI runs the suite a second time on Linux with `NU0VO_COMMAND_SHELL=sh` — 168 tests total
+- `core`: `audit.ts` (1772 lines) split by responsibility into `audit.ts` (979 lines, `AuditRun` orchestration and the same entry surface) plus 11 modules under `audit/` — `chunk.ts` (line chunks, diff size), `constants.ts`, `input.ts` (redacted reads), `findings.ts` (finding normalisation, paging), `status.ts`, `revalidate.ts` (revalidation pass), `decisions.ts` (owner-decision desk), `discover.ts` (file walk, scope, snapshot, context file), `stage.ts` (per-file records, run record), `resume.ts` and `cache-key.ts`; `startAudit`, `AuditRun`, `chunkFile`, `diffSize` and `RevalidateResult` are still exported from `audit.ts`
+
 ## 0.1.0 — 2027-01-01
 
 First release. Licensed under Apache-2.0.

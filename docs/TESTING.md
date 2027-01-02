@@ -8,7 +8,7 @@ npm test            # node --test
 npm run build       # 编译到 dist/
 ```
 
-本次结果：**类型检查 0 错误 162 项测试通过 0 失败**（Windows 11 + Node 24.19.0）
+本次结果：**类型检查 0 错误 168 项测试 0 失败**（Windows 11 + Node 22.23.2：163 通过 5 项 POSIX 专属跳过；Linux 无 `pwsh` 时回退 `/bin/sh` 由 CI 用 `NU0VO_COMMAND_SHELL=sh` 再跑一遍）
 
 另用真实 OpenAI 兼容端点（`deepseek-v4.1-flash`）跑过一次完整流程：扫描 → 复核 → 4 次写入申请 → 主模型批准 → 应用 4 个发现全部 `fix-applied` 最终文件同时保留 4 个修复（见下文"真实端点验证"）
 
@@ -88,7 +88,7 @@ node examples/real-audit.ts
 | `tests/stdio-mcp.test.ts` | 真实子进程 + stdio JSON-RPC：初始化、工具列表、`get_skill`、未知方法返回 -32601 |
 | `tests/backoff.test.ts` | 限流 429 指数退避重试后成功；超过重试次数抛错；非限流错误不重试；信号量并发上限 |
 | `tests/providers.test.ts` | 本地 HTTP mock 验证 OpenAI 兼容与 Anthropic 适配器的请求映射（messages/tools/tool_result/cache_control）与响应解析（tool_calls/tool_use/usage）；429 → RateLimitError（含 retry-after）；400 → ProviderError |
-| `tests/command.test.ts` | 真实 pwsh 7 执行：非零退出码与 stderr、多行输出顺序、输出超 64KB 时保头 32KB + 保尾 32KB 并插入 `… N bytes omitted …`、长输出尾部（失败标记行）仍保留、小输出不误标、超时杀进程、超时后子进程仍持有管道时不挂起（1.5s 宽限兜底）、cwd 生效、`scrubEnv` 剔除密钥环境变量且保留普通变量、`scrubEnv=false` 保留、退出码记录到日志 | 完整输出落盘 `<root>/.nu0vo/commands/<id>.stdout.log` 与 `.stderr.log`、省略标记带上路径、`maxCommandOutputBytes` 可调、`Applier` 把日志路径带进 outcome |
+| `tests/command.test.ts` | 真实 pwsh 7 执行：非零退出码与 stderr、多行输出顺序、输出超 64KB 时保头 32KB + 保尾 32KB 并插入 `… N bytes omitted …`、长输出尾部（失败标记行）仍保留、小输出不误标、超时杀进程、超时后子进程仍持有管道时不挂起（1.5s 宽限兜底）、cwd 生效、`scrubEnv` 剔除密钥环境变量且保留普通变量、`scrubEnv=false` 保留、退出码记录到日志 | 完整输出落盘 `<root>/.nu0vo/commands/<id>.stdout.log` 与 `.stderr.log`、省略标记带上路径、`maxCommandOutputBytes` 可调、`Applier` 把日志路径带进 outcome；未安装 `pwsh` 的 POSIX 主机回退 `/bin/sh -c`：`commandShell()` 判定与 `NU0VO_COMMAND_SHELL` 强制、退出码与 stderr、头部 + 尾部截断并整份落盘、超时杀进程组、cwd、`Applier` 全链路（PowerShell 语法用例在只有 `sh` 的主机自动跳过） |
 | `tests/self-audit-fixes.test.ts` | 自审修复的回归：悬空符号链接逃逸被拒、仓内符号链接不能绕过 `isDenied`、未加引号的 assignment 脱敏、`*.env`/`.aws/credentials` 等拒绝项、`readAll` 跳过损坏行、`Backoff` 已 abort 立即停止、`Applier` 不写入经符号链接指向的受保护文件 |
 | `tests/low-fixes.test.ts` | low 修复回归：日志保留字段不可被调用方覆盖、退避等待不超过 `maxMs`、无 END 标记的 PEM 块被遮盖、Stripe/JWT/npm/GCP/GitLab token 被遮盖、provider 配置校验（baseUrl/apiKeyEnv/header 换行）、`relativeInRoot` 拒绝符号链接逃逸 |
 | `tests/finding-id.test.ts` | 稳定 finding ID：与行号/严重级别/状态/路径写法无关；同标题稳定去重；不同文件、不同标题、不同 projectId 得到不同 ID |

@@ -6,7 +6,8 @@ export { createOpenAICompatProvider } from './provider/openai-compat.ts';
 export { createAnthropicProvider } from './provider/anthropic.ts';
 export { ApprovalQueue } from './approval/queue.ts';
 export type { ApproveResult, RejectResult, SubmitInput } from './approval/queue.ts';
-export { Applier, runPwsh } from './approval/apply.ts';
+export { Applier, runPwsh, commandShell } from './approval/apply.ts';
+export type { CommandShell, RunOptions, RunResult } from './approval/apply.ts';
 export { contentHashFor, fileHash, hashOfContent, sha256, canonicalJson } from './approval/hash.ts';
 export {
   resolveInRoot,

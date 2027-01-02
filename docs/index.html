@@ -101,7 +101,7 @@
   </div>
 
   <div class="stats">
-    <div class="stat reveal" data-count="162"><div class="stat-value">162</div><div class="stat-label">自动化测试</div></div>
+    <div class="stat reveal" data-count="168"><div class="stat-value">168</div><div class="stat-label">自动化测试</div></div>
     <div class="stat reveal" data-count="15"><div class="stat-value">15</div><div class="stat-label">MCP 工具</div></div>
     <div class="stat reveal" data-count="4"><div class="stat-value">4</div><div class="stat-label">子模型工具</div></div>
     <div class="stat reveal" data-count="0"><div class="stat-value">0</div><div class="stat-label">运行时依赖</div></div>
@@ -127,7 +127,7 @@
     <div class="card reveal">
       <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
       <h4>安全</h4>
-      <p>被审代码一律当数据；.env 与私钥不外发；发送前遮盖密钥；路径词法 + realpath 双重校验；命令固定 pwsh -NoProfile cwd 限定项目内</p>
+      <p>被审代码一律当数据；.env 与私钥不外发；发送前遮盖密钥；路径词法 + realpath 双重校验；命令走 pwsh -NoProfile（无 PowerShell 的 Linux/macOS 回退 /bin/sh -c） cwd 限定项目内</p>
     </div>
   </div>
 
@@ -598,7 +598,7 @@ audit.exportJson()       // → { path: "&lt;root&gt;/.nu0vo/reports/&lt;auditId
     <li><strong>默认不外发</strong>：<code>.env</code>、<code>*.pem</code>、<code>*.key</code>、<code>*.p12</code>、<code>*.pfx</code>、<code>*.p8</code>、<code>id_rsa*</code>、<code>.ssh/**</code>、<code>.npmrc</code>、<code>.netrc</code>、<code>.git-credentials</code>、<code>.aws/credentials</code>、<code>.kube/config</code>、<code>.docker/config.json</code>、<code>service-account*.json</code> 等</li>
     <li><strong>发送前遮盖</strong>：OpenAI / Anthropic / AWS / GitHub / Slack / Stripe / npm / GCP / GitLab / Azure token、JWT、PEM 私钥（含无 END 标记的截断块）、Bearer、引号与未加引号的密码赋值 以及高熵随机串（24 字符以上、4.4 bit/字符、混合字母数字与符号；纯十六进制摘要与普通代码保持可读）；日志同样不记录原值</li>
     <li><strong>路径校验</strong>：所有路径经<code>resolveInRoot</code> 校验（词法 + realpath 双重） 符号链接与悬空符号链接越界同样拒绝；<code>isDenied</code> 同时检查 canonical 路径 仓内符号链接不能绕过拒绝列表</li>
-    <li><strong>命令执行</strong>：固定<code>pwsh -NoProfile -NonInteractive -Command</code> cwd 限定项目内 子进程默认剔除 provider 密钥环境变量 输出按字节截断 64KB 超时杀进程树</li>
+    <li><strong>命令执行</strong>：走<code>pwsh -NoProfile -NonInteractive -Command</code>（无 PowerShell 的 Linux/macOS 主机回退 <code>/bin/sh -c</code> 申请的 <code>shell</code> 字段写明实际 shell <code>NU0VO_COMMAND_SHELL=pwsh|sh</code> 可强制） cwd 限定项目内 子进程默认剔除 provider 密钥环境变量 输出按字节截断 64KB 超时杀进程树</li>
     <li><strong>命令原文即执行内容</strong> core 不做任何改写或拼接</li>
     <li><strong>日志与撤销</strong>：<code>&lt;root&gt;/.nu0vo/logs/&lt;auditId&gt;.jsonl</code> 记录所有申请与结果；<code>revert</code> 仅支持已应用的文件写入 已执行命令不可撤销</li>
   </ul>
@@ -630,7 +630,7 @@ audit.exportJson()       // → { path: "&lt;root&gt;/.nu0vo/reports/&lt;auditId
   <pre><code class="language-powershell">npm run typecheck   # tsc --noEmit
 npm test            # node --test</code></pre>
 
-  <p>本次结果：<strong>类型检查 0 错误 162 项测试通过 0 失败</strong>（Windows 11 + Node 24.19.0） CI（<code>.github/workflows/ci.yml</code>）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令</p>
+  <p>本次结果：<strong>类型检查 0 错误 168 项测试 0 失败</strong>（Windows 11 + Node 22.23.2：163 通过 5 项 POSIX 专属跳过 CI 在 Linux 用 NU0VO_COMMAND_SHELL=sh 再跑一遍） CI（<code>.github/workflows/ci.yml</code>）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令</p>
 
   <h2>覆盖</h2>
   <ul>

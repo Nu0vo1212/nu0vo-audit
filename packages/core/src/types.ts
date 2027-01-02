@@ -171,7 +171,8 @@ export interface RunCommandPayload {
   cwd: string;
   command: string;
   timeoutMs: number;
-  shell: 'pwsh';
+  /** `pwsh` where PowerShell 7 is installed; `sh` is the POSIX fallback. */
+  shell: 'pwsh' | 'sh';
 }
 
 export type ApprovalPayload = WriteFilePayload | RunCommandPayload;

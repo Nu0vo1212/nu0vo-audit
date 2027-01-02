@@ -21,3 +21,6 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npm run typecheck
       - run: npm test
+      - name: POSIX /bin/sh fallback (no pwsh)
+        if: runner.os == 'Linux'
+        run: NU0VO_COMMAND_SHELL=sh npm test

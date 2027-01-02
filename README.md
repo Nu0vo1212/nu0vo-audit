@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/version-0.1.0-blue" alt="Version">
   <img src="https://img.shields.io/badge/node-%3E%3D22.18-brightgreen" alt="Node">
   <img src="https://img.shields.io/badge/protocol-MCP%20stdio%20%2B%20HTTP-orange" alt="Protocol">
-  <img src="https://img.shields.io/badge/tests-162%20passing-success" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-168%20passing-success" alt="Tests">
   <img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="License">
 </p>
 
@@ -154,7 +154,7 @@ pending ──reject──► rejected                              approved
 - `.env`、`*.pem`、`*.key`、`*.p12`、`id_rsa*`、`.ssh/**`、`.npmrc`、`.netrc` 等默认不发送给模型
 - 发送前用正则遮盖密钥：OpenAI/Anthropic/AWS/GitHub/Slack token、PEM 私钥、Bearer、密码赋值；日志同样不记录原值
 - 所有路径经 `resolveInRoot` 校验（词法 + `realpath` 双重） 符号链接越界同样拒绝
-- 命令固定通过 `pwsh -NoProfile -NonInteractive -Command` 执行 cwd 限定项目内 子进程默认剔除 provider 密钥环境变量 输出截断到 64KB（保头 32KB + 保尾 32KB）
+- 命令通过 `pwsh -NoProfile -NonInteractive -Command` 执行（Windows 必需 PowerShell 7；未安装 `pwsh` 的 Linux/macOS 主机自动回退到 `/bin/sh -c` 申请的 `shell` 字段写明实际 shell `NU0VO_COMMAND_SHELL=pwsh|sh` 可强制） cwd 限定项目内 子进程默认剔除 provider 密钥环境变量 输出截断到 64KB（保头 32KB + 保尾 32KB）
 - 命令原文即执行内容 core 不做任何改写或拼接
 - 项目上下文走 user 消息里的随机 nonce 围栏 不进 system 提示词；注入前脱敏、剥离控制字符 并拆掉内容里伪造的围栏标记
 - 读文件先打开句柄再比对 `dev`/`ino`（`openVerified`）；写文件走 `writeVerifiedSync`：句柄内哈希校验 → 同目录临时文件 → `fsync` → `rename` 前再核 `dev`/`ino` 中途被换即 `StaleWriteError`（批准作废） 读和写都不再有"先校验后打开/落盘"的窗口
@@ -361,10 +361,10 @@ nu0vo-audit/
 │   ├── demo-project/     # 含故意漏洞的演示项目
 │   └── real-audit.ts     # 真实端点完整流程脚本
 ├── packages/
-│   ├── core/src/         # provider、沙盒、审批、调度、风险排序、缓存、agent loop、编排
+│   ├── core/src/         # provider、沙盒、审批、调度、风险排序、缓存、agent loop、编排（audit.ts + audit/ 子模块）
 │   └── mcp/src/          # MCP 服务：stdio JSON-RPC 与 HTTP/SSE 两种传输
 ├── dist/                 # npm run build 产物（发布包入口）
-└── tests/                # 162 项测试
+└── tests/                # 168 项测试
 ```
 
 ## 测试与质量
@@ -374,7 +374,7 @@ npm run typecheck   # tsc --noEmit
 npm test            # node --test
 ```
 
-本次结果：**类型检查 0 错误 162 项测试通过 0 失败**（Windows 11 + Node 24.19.0） CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令
+本次结果：**类型检查 0 错误 168 项测试 0 失败**（Windows 11 + Node 22.23.2：163 通过 5 项 POSIX 专属跳过；Linux 无 `pwsh` 时回退 `/bin/sh` 由 CI 用 `NU0VO_COMMAND_SHELL=sh` 再跑一遍） CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Node 22 / 24 上跑同样的命令
 
 覆盖：
 
@@ -387,6 +387,7 @@ npm test            # node --test
 - 撤销与冲突、同文件 fixer 串行化、完整假模型流程、挂起不阻塞
 - 过期批准在计时器未触发时也被拒绝、取消审计、撤销后 finding 状态回滚
 - 命令执行：非零退出码与 stderr、多行输出、64KB 精确截断、超时杀进程、超时后子进程持有管道不挂起、cwd、环境变量剔除
+- POSIX sh 回退（无 `pwsh` 的 Linux/macOS）：退出码与 stderr、头部 + 尾部截断并整份落盘、超时杀进程组、cwd、`Applier` 全链路；PowerShell 语法用例在只有 `sh` 的主机上自动跳过
 - MCP 协议与真实 stdio 子进程、provider 适配器（本地 HTTP mock）、限流退避
 - 稳定 finding ID（与行号/严重级别/路径写法无关、同标题稳定去重）
 - 每文件记录与只追加不截断的历史（120 条写入读回仍是 120 条）、运行记录、resume（未变文件 0 次模型调用；换模型照样复用并留 `resumed` 记录；文件改动后重扫；中断后续跑只补未完成文件）
