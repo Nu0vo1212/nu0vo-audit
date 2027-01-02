@@ -656,6 +656,7 @@ npm test            # node --test</code></pre>
   <ul>
     <li>用真实 OpenAI 兼容端点（<code>deepseek-v4.1-flash</code>）跑通完整流程：4 个发现全部<code>fix-applied</code> 最终文件同时保留 4 个修复 第一次真实运行暴露的并发覆盖问题已修复并加了回归测试</li>
     <li>实库运行<code>Nu0vo1212/Rust-Frp</code>：枚举 115 个 <code>.rs</code> 审到 82 个 177 条发现（high 12 / medium 58 / low 92 / info 15）4 次审批写入 8 条超阈值提案进决策队列 40 个文件因步数上限与 <code>fetch failed</code> 记 skipped；本次运行抓到并修掉脱敏还原顺序 bug 与 Rust 类型注解误报（<code>3fa3a92</code>）</li>
+    <li>BenchmarkJava 实库精准率与效率：high+critical 精确率 83.4% → 94.4%（复核后） 召回 52.7% → 80.8% 误报率 16.7% → 4.8%；2767 文件 scan 全仓 12.4 分钟（1.06 次调用每文件 约 223 文件每分） 复核 1792 文件约 8 分钟（并发化约 15-20 倍提速）</li>
     <li>打包产物做过安装验证：<code>npm pack</code> 后在临时目录安装 tarball bin 握手、<code>tools/list</code>、<code>get_skill</code>、库导入和完整假模型审计都正常</li>
   </ul>
 

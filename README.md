@@ -279,6 +279,8 @@ node dist/mcp/src/index.js           # 起 MCP 服务后由主模型按上文工
 
 最近一次实库运行（Nu0vo1212/Rust-Frp，deepseek-v4.1-flash，并发 14）：枚举 115 个 .rs 审到 82 个 177 条发现（high 12 / medium 58 / low 92 / info 15） 4 次审批写入 8 条超阈值提案进决策队列 40 个文件因步数上限与 etch failed 记 skipped 这次运行还抓到并修掉一个脱敏还原顺序 bug 与 Rust 类型注解误报（3fa3a92） 详见 [docs/TESTING.md](docs/TESTING.md)
 
+OWASP BenchmarkJava 实库数据（2740 用例 1415 真漏洞 / 1325 安全样本 提示词 v6 + 并发复核）：high+critical 精确率 83.4% → **94.4%**（复核后） 误报率 16.7% → **4.8%** 召回 52.7% → **80.8%**；全量精确率 75.7% → 78.8%（复核后） 召回 94.4% → 98.5% 效率：2767 文件 scan 全仓 12.4 分钟（1.06 次调用每文件 约 223 文件每分） 复核 1792 文件约 8 分钟 相比串行约 15-20 倍提速 详见 [docs/TESTING.md](docs/TESTING.md)
+
 ## MCP 工具
 
 | 工具 | 说明 |
