@@ -14,9 +14,9 @@ export class Backoff {
   private sleepFn: (ms: number, signal?: AbortSignal) => Promise<void>;
 
   constructor(opts: BackoffOptions = {}) {
-    this.maxRetries = opts.maxRetries ?? 4;
+    this.maxRetries = opts.maxRetries ?? 6;
     this.baseMs = opts.baseMs ?? 500;
-    this.maxMs = opts.maxMs ?? 8000;
+    this.maxMs = opts.maxMs ?? 30_000;
     this.sleepFn =
       opts.sleep ??
       ((ms, signal) =>

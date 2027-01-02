@@ -1,6 +1,13 @@
 import type { ChatMessage, ModelRequest, ModelResponse, Provider, ProviderConfig, ToolCall } from '../types.ts';
 import { NetworkError, ProviderError, RateLimitError, parseRetryAfter } from './provider.ts';
 
+const TRANSIENT_GATEWAY = /no usable account|upstream quota|rate limit|too many requests|temporarily unavailable|every candidate is disabled/i;
+
+/** A gateway 5xx that actually reports an upstream capacity problem. */
+function isTransientGatewayError(status: number, body: string): boolean {
+  return (status === 500 || status === 502 || status === 504) && TRANSIENT_GATEWAY.test(body);
+}
+
 function toOpenAIMessages(messages: ChatMessage[]): unknown[] {
   return messages.map((m) => {
     if (m.role === 'assistant') {
@@ -27,6 +34,9 @@ function toOpenAIMessages(messages: ChatMessage[]): unknown[] {
 export function createOpenAICompatProvider(name: string, cfg: ProviderConfig): Provider {
   const baseUrl = (cfg.baseUrl ?? 'https://api.openai.com/v1').replace(/\/+$/, '');
   const apiKey = cfg.apiKey ?? (cfg.apiKeyEnv ? process.env[cfg.apiKeyEnv] : process.env.OPENAI_API_KEY) ?? '';
+  // a request that never answers must fail into the backoff path instead of
+  // holding a concurrency slot forever
+  const timeoutMs = cfg.timeoutMs ?? 240_000;
 
   return {
     name,
@@ -44,6 +54,9 @@ export function createOpenAICompatProvider(name: string, cfg: ProviderConfig): P
       if (typeof req.temperature === 'number') body.temperature = req.temperature;
       if (typeof req.maxTokens === 'number') body.max_tokens = req.maxTokens;
 
+      const timeoutSignal = AbortSignal.timeout(timeoutMs);
+      const signal = req.signal ? AbortSignal.any([req.signal, timeoutSignal]) : timeoutSignal;
+
       let res: Response;
       try {
         res = await fetch(`${baseUrl}/chat/completions`, {
@@ -54,10 +67,13 @@ export function createOpenAICompatProvider(name: string, cfg: ProviderConfig): P
             ...(cfg.defaultHeaders ?? {}),
           },
           body: JSON.stringify(body),
-          signal: req.signal,
+          signal,
         });
       } catch (e) {
         if ((e as Error)?.name === 'AbortError') throw e;
+        if ((e as Error)?.name === 'TimeoutError' || timeoutSignal.aborted) {
+          throw new NetworkError(`openai-compat request timed out after ${timeoutMs} ms`);
+        }
         throw new NetworkError(`openai-compat transport error: ${(e as Error)?.message ?? String(e)}`);
       }
 
@@ -69,6 +85,14 @@ export function createOpenAICompatProvider(name: string, cfg: ProviderConfig): P
       }
       if (!res.ok) {
         const text = await res.text().catch(() => '');
+        // the gateway wraps upstream account-pool outages in a 502; those are
+        // transient and worth a backoff retry, unlike a rejected request body
+        if (isTransientGatewayError(res.status, text)) {
+          throw new RateLimitError(
+            `openai-compat upstream unavailable: ${res.status}: ${text.slice(0, 200)}`,
+            parseRetryAfter(res.headers.get('retry-after')),
+          );
+        }
         throw new ProviderError(`openai-compat error ${res.status}: ${text.slice(0, 500)}`, res.status);
       }
 
@@ -76,7 +100,8 @@ export function createOpenAICompatProvider(name: string, cfg: ProviderConfig): P
       try {
         data = await res.json();
       } catch (e) {
-        if ((e as Error)?.name === 'AbortError') throw e;
+        if ((e as Error)?.name === 'AbortError' && !timeoutSignal.aborted) throw e;
+        if (timeoutSignal.aborted) throw new NetworkError(`openai-compat response timed out after ${timeoutMs} ms`);
         throw new NetworkError(`openai-compat response read failed: ${(e as Error)?.message ?? String(e)}`);
       }
       const choice = data.choices?.[0];

@@ -8,7 +8,7 @@ npm test            # node --test
 npm run build       # 编译到 dist/
 ```
 
-本次结果：**类型检查 0 错误 159 项测试通过 0 失败**（Windows 11 + Node 24.19.0）
+本次结果：**类型检查 0 错误 162 项测试通过 0 失败**（Windows 11 + Node 24.19.0）
 
 另用真实 OpenAI 兼容端点（`deepseek-v4.1-flash`）跑过一次完整流程：扫描 → 复核 → 4 次写入申请 → 主模型批准 → 应用 4 个发现全部 `fix-applied` 最终文件同时保留 4 个修复（见下文"真实端点验证"）
 
@@ -35,7 +35,7 @@ node examples/real-audit.ts
 - 第一次真实运行暴露了一个并发缺陷：同一文件上的多个 fixer 各自基于旧内容生成整文件内容 后应用的写入覆盖了前面的修复
 - 已修复：同一文件的 fixer 串行化（按文件加锁） 并且 `request_write_file` 校验"fixer 读到的文件哈希"是否仍是当前哈希 变了就拒绝并要求重读
 - 修复后重跑：diff 呈增量叠加 最终 `app.ts` 同时包含 SQL 参数化、eval 移除、XSS 转义三处修复 `util.ts` 的硬编码密钥改为读环境变量
-- 该次运行 token 用量：input 36224 / output 4911 / cachedInput 16128
+- 该次运行 token 用量：input 36224 / output 4911 / cachedInput 16228
 
 ### 实库运行：Nu0vo1212/Rust-Frp
 

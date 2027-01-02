@@ -90,6 +90,8 @@ export interface ProviderConfig {
   apiKey?: string;
   apiKeyEnv?: string;
   defaultHeaders?: Record<string, string>;
+  /** Per-request timeout in ms (openai-compat). Default 240000; a timed-out request is retried as a network error. */
+  timeoutMs?: number;
   script?: FakeScript;
   /** Fake provider only: request retention for tests. */
   fakeOptions?: { keepRequests?: boolean; maxRetained?: number };
