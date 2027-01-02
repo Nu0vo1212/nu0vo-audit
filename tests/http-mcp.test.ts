@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createHttpServer } from '../packages/mcp/src/http.ts';
 import { TOOL_LIST } from '../packages/mcp/src/server.ts';
+
+const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
 function post(
   url: string,
@@ -82,6 +87,8 @@ test('HTTP transport: JSON-RPC over POST with bearer auth', async () => {
     const init = await post(handle.url, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, 'secret-token');
     assert.equal(init.status, 200);
     assert.equal(init.json.result.serverInfo.name, 'nu0vo-audit-mcp');
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+    assert.equal(init.json.result.serverInfo.version, pkg.version, 'initialize reports the package version');
 
     const list = await post(handle.url, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, 'secret-token');
     assert.equal(list.status, 200);

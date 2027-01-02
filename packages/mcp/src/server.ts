@@ -30,7 +30,17 @@ export interface McpResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
-const SERVER_INFO = { name: 'nu0vo-audit-mcp', version: '0.1.0' };
+/** Package version reported in `initialize`; both src and dist layouts sit three levels below package.json. */
+const PACKAGE_VERSION = (() => {
+  try {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    return String(JSON.parse(fs.readFileSync(path.resolve(here, '../../../package.json'), 'utf8')).version);
+  } catch {
+    return '0.0.0';
+  }
+})();
+
+const SERVER_INFO = { name: 'nu0vo-audit-mcp', version: PACKAGE_VERSION };
 const DEFAULT_PROTOCOL = '2024-11-05';
 /** Characters a single response may carry before it is replaced by a notice. */
 const MAX_RESPONSE_CHARS = (() => {

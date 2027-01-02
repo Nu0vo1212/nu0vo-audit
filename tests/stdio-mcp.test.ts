@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -75,6 +76,8 @@ test('MCP server works over real stdio', async () => {
       clientInfo: { name: 'stdio-test', version: '1.0' },
     });
     assert.equal(init.result.serverInfo.name, 'nu0vo-audit-mcp');
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+    assert.equal(init.result.serverInfo.version, pkg.version, 'initialize reports the package version');
     assert.ok(init.result.capabilities.tools);
 
     // notification must not produce a response; just send it

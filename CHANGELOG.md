@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4 — 2027-01-02
+
+- `mcp`: `initialize` reports the real package version read from `package.json` (0.1.3 reported a stale hard-coded `0.1.0`); the stdio and HTTP handshake tests assert the version matches the manifest
+
 ## 0.1.3 — 2027-01-02
 
 > 0.1.1 and 0.1.2 are already occupied on npm by earlier builds; this release is published as 0.1.3.
