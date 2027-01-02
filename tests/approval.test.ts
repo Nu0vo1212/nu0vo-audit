@@ -157,7 +157,7 @@ test('reject resolves decision and leaves file untouched', async () => {
   }
 });
 
-test('run_command request is executed only after approval, with original command text', async () => {
+test('run_command request is executed only after approval, with original command text', { skip: commandShell() === 'sh' ? 'pwsh not installed: POSIX sh fallback is active' : false }, async () => {
   const root = makeTempProject({ 'hello.txt': 'hi\n' });
   try {
     const { queue } = makeQueue(root, 5000);
