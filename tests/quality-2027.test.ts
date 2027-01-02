@@ -142,7 +142,12 @@ test('a hanging request times out into a retryable NetworkError', async () => {
   const orig = globalThis.fetch;
   globalThis.fetch = ((_url: any, init: any) =>
     new Promise((_resolve, reject) => {
-      init?.signal?.addEventListener('abort', () => reject(init.signal.reason ?? new Error('aborted')));
+      const timer = setInterval(() => {
+        if (init?.signal?.aborted) {
+          clearInterval(timer);
+          reject(new Error('aborted'));
+        }
+      }, 5);
     })) as any;
   try {
     const p = createOpenAICompatProvider('t', { type: 'openai-compat', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'k', timeoutMs: 30 });
