@@ -5,7 +5,7 @@
 </div>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.0-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.1.4-blue" alt="Version">
   <img src="https://img.shields.io/badge/node-%3E%3D22.18-brightgreen" alt="Node">
   <img src="https://img.shields.io/badge/protocol-MCP%20stdio%20%2B%20HTTP-orange" alt="Protocol">
   <img src="https://img.shields.io/badge/tests-168%20passing-success" alt="Tests">
@@ -170,7 +170,7 @@ pending ──reject──► rejected                              approved
 
 ### 方式一：npm 包
 
-已发布到 npm 版本 `0.1.0`：
+已发布到 npm 版本 `0.1.4`：
 
 ```powershell
 npm install -g nu0vo-audit          # 全局安装 提供 nu0vo-audit-mcp 命令
@@ -183,7 +183,7 @@ nu0vo-audit-mcp                     # 启动 MCP 服务（stdio）
 import { startAudit } from 'nu0vo-audit';
 ```
 
-离线环境或自建产物时先 `npm pack`（自动执行 `prepack` 构建 `dist/`）再 `npm install -g .\nu0vo-audit-0.1.0.tgz`
+离线环境或自建产物时先 `npm pack`（自动执行 `prepack` 构建 `dist/`）再 `npm install -g .\nu0vo-audit-0.1.4.tgz`
 
 > npm 包发布的是编译后的 `dist/*.js` Node 的类型剥离不会作用于 `node_modules` 所以直接发布 `.ts` 源码在安装后无法运行
 
@@ -277,7 +277,7 @@ node dist/mcp/src/index.js           # 起 MCP 服务后由主模型按上文工
 
 `examples/real-audit.ts` 与 `examples/demo-project` 随包发布（演示项目里的漏洞是故意写的 只用于本地演示） 在包目录里 `node examples/real-audit.ts` 就会在演示项目的临时副本上跑完整流程（扫描 → 复核 → 申请 → 演示脚本自动批准 → 应用） 演示脚本替主模型自动批准只是为了观察流程 真实使用请遵循 [SKILL.md](SKILL.md) 的审批准则
 
-最近一次实库运行（Nu0vo1212/Rust-Frp，deepseek-v4.1-flash，并发 14）：枚举 115 个 .rs 审到 82 个 177 条发现（high 12 / medium 58 / low 92 / info 15） 4 次审批写入 8 条超阈值提案进决策队列 40 个文件因步数上限与 etch failed 记 skipped 这次运行还抓到并修掉一个脱敏还原顺序 bug 与 Rust 类型注解误报（3fa3a92） 详见 [docs/TESTING.md](docs/TESTING.md)
+最近一次实库运行（Nu0vo1212/Rust-Frp，deepseek-v4.1-flash，并发 14）：枚举 115 个 .rs 审到 82 个 177 条发现（high 12 / medium 58 / low 92 / info 15） 4 次审批写入 8 条超阈值提案进决策队列 40 个文件因步数上限与 fetch failed 记 skipped 这次运行还抓到并修掉一个脱敏还原顺序 bug 与 Rust 类型注解误报（3fa3a92） 详见 [docs/TESTING.md](docs/TESTING.md)
 
 OWASP BenchmarkJava 实库数据（2740 用例 1415 真漏洞 / 1325 安全样本 提示词 v6 + 并发复核）：high+critical 精确率 83.4% → **94.4%**（复核后） 误报率 16.7% → **4.8%** 召回 52.7% → **80.8%**；全量精确率 75.7% → 78.8%（复核后） 召回 94.4% → 98.5% 效率：2767 文件 scan 全仓 12.4 分钟（1.06 次调用每文件 约 223 文件每分） 复核 1792 文件约 8 分钟 相比串行约 15-20 倍提速 详见 [docs/TESTING.md](docs/TESTING.md)
 
